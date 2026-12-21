@@ -11,10 +11,10 @@ export function LiveDot({ className }: { className?: string }) {
 
 export function SyncBadge({ session, className }: { session: SessionSummary; className?: string }) {
   const { icon, label, help } = {
-    live: { icon: <LiveDot className="mx-[3px] self-center" />, label: 'Live', help: 'Active in Claude Code. New work appears here as it happens.' },
-    synced: { icon: <CheckIcon />, label: 'Synced', help: `Matches Claude Code’s transcript. Last synced ${ago(session.lastSyncedAt)}.` },
+    live: { icon: <LiveDot className="mx-[3px] self-center" />, label: 'Live', help: 'Active in the source app. New work appears here as it happens.' },
+    synced: { icon: <CheckIcon />, label: 'Synced', help: `Matches the original transcript. Last synced ${ago(session.lastSyncedAt)}.` },
     syncing: { icon: <Spinner />, label: 'Syncing', help: 'Reading the latest changes.' },
-    archived: { icon: <ArchiveIcon />, label: 'Saved copy', help: 'Claude Code no longer has the original transcript. Buildlog kept this copy.' },
+    archived: { icon: <ArchiveIcon />, label: 'Saved copy', help: 'The source app no longer has the original transcript. Buildlog kept this copy.' },
     error: { icon: <TriangleAlertIcon />, label: 'Sync failed', help: session.syncError ?? 'The transcript could not be read.' },
   }[session.syncState]
   return (

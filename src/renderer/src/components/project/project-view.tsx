@@ -8,6 +8,7 @@ import { ProjectTimeline } from '@/components/project/project-timeline'
 import { Fact, Facts, TitleBar, TitleBarRow } from '@/components/title-bar'
 import { useAiJob } from '@/hooks/use-ai-job'
 import { count, range } from '@/lib/format'
+import { useEnabledProviders } from '@/components/providers'
 import type { ClaudeStatus, ProjectSummary } from '@shared/types'
 
 const WhatsNewPanel = lazy(() => import('@/components/project/whats-new-panel').then((m) => ({ default: m.WhatsNewPanel })))
@@ -26,7 +27,9 @@ interface ProjectViewProps {
   onOpen: (sessionId: string, entryId?: string) => void
 }
 
-export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew, onOpen }: ProjectViewProps) {
+export function ProjectView({ project, tab: selectedTab, onTab, claude, onCheckClaude, onNew, onOpen }: ProjectViewProps) {
+  const ai = useEnabledProviders().includes('claude')
+  const tab = !ai && selectedTab === 'story' ? 'sessions' : selectedTab
   const job = useAiJob(`story:${project.id}`)
   const [choosing, setChoosing] = useState(false)
   const running = job.state.phase === 'running'
@@ -37,7 +40,7 @@ export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew,
         title={project.name}
         actions={<>
           <Button size="sm" variant="outline" onClick={onNew}><SquarePenIcon data-icon="inline-start" />New session</Button>
-          {((tab !== 'plan' && tab !== 'news') || running) &&
+          {ai && ((tab !== 'plan' && tab !== 'news') || running) &&
           <Button size="sm" onClick={() => { onTab('story'); if (!running) setChoosing(true) }} disabled={tab === 'story' && (choosing || running)}>
             {running ? <Spinner data-icon="inline-start" /> : <BookOpenTextIcon data-icon="inline-start" />}
             {running ? 'Generating story' : 'Generate project story'}
@@ -48,7 +51,7 @@ export function ProjectView({ project, tab, onTab, claude, onCheckClaude, onNew,
         <TabsList>
           <TabsTrigger value="sessions" className="px-2.5">Sessions</TabsTrigger>
           <TabsTrigger value="timeline" className="px-2.5">Timeline</TabsTrigger>
-          <TabsTrigger value="story" className="px-2.5">Story</TabsTrigger>
+          {ai && <TabsTrigger value="story" className="px-2.5">Story</TabsTrigger>}
           <TabsTrigger value="plan" className="px-2.5">Plan</TabsTrigger>
           <TabsTrigger value="news" className="px-2.5">What’s new</TabsTrigger>
         </TabsList>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { baseTheme, type ClaudeStatus, type EntryDetail, type EntrySummary, type ProjectSummary, type Settings, type SyncStatus } from '@shared/types'
+import { baseTheme, type ClaudeStatus, type EntryDetail, type EntrySummary, type ProjectNews, type ProjectPlan, type ProjectSummary, type Settings, type SyncStatus } from '@shared/types'
 
 import { whileVisible } from '@/lib/visible'
 
@@ -78,6 +78,37 @@ export function useProjects() {
   return { projects, error, arrange, rename }
 }
 
+export function usePlans() {
+  const [plans, setPlans] = useState<ProjectPlan[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let stopped = false
+    const load = () =>
+      api.getPlans().then(
+        (next) => !stopped && (setPlans(next), setError(null)),
+        (e: Error) => !stopped && setError(e.message),
+      )
+    void load()
+    const offPlan = api.onPlanChanged((event) => {
+      setPlans((current) => {
+        if (!current) { void load(); return current }
+        if (event.removed) return current.filter((p) => p.projectId !== event.projectId)
+        const idx = current.findIndex((p) => p.projectId === event.projectId)
+        if (idx === -1 || !event.doc) { void load(); return current }
+        return current.map((p, i) => (i === idx ? { ...p, doc: event.doc!, updatedAt: event.updatedAt ?? p.updatedAt } : p))
+      })
+    })
+    // Session token updates do not change project plans or names.
+    const offChanged = api.onChanged((ids) => { if (!ids.length) void load() })
+    return () => {
+      stopped = true
+      offPlan()
+      offChanged()
+    }
+  }, [])
+  return { plans, error }
+}
+
 export function useEntries(sessionId: string) {
   const [state, setState] = useState<{ id: string; entries: EntrySummary[] | null; error: string | null }>({ id: sessionId, entries: null, error: null })
   useEffect(() => {
@@ -103,8 +134,52 @@ export function useEntries(sessionId: string) {
 
 /** Keyed by project on the page, so it never has to switch from one to another. */
 export function useWhatsNew(projectId: string) {
-  const { data, error } = useProjectData(projectId, api.getWhatsNew)
-  return { changes: data, error }
+  const [limit, setLimit] = useState(120)
+  const [state, setState] = useState<{ id: string; data: ProjectNews | null; error: string | null }>({ id: projectId, data: null, error: null })
+  const [syncing, setSyncing] = useState(false)
+
+  useEffect(() => {
+    setLimit(120)
+  }, [projectId])
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let stopped = false
+    const load = () =>
+      api.getWhatsNew(projectId, limit).then(
+        (data) => !stopped && setState({ id: projectId, data, error: null }),
+        (e: Error) => !stopped && setState((s) => ({ id: projectId, data: s.id === projectId ? s.data : null, error: e.message })),
+      )
+    void load()
+    const off = api.onChanged(() => {
+      timer ??= setTimeout(() => {
+        timer = null
+        void load()
+      }, 1_000)
+    })
+    const slow = whileVisible(() => void load(), 20_000)
+    return () => {
+      stopped = true
+      off()
+      slow()
+      if (timer) clearTimeout(timer)
+    }
+  }, [projectId, limit])
+
+  const sync = async () => {
+    setSyncing(true)
+    try {
+      const next = await api.syncWhatsNew(projectId, limit)
+      setState({ id: projectId, data: next, error: null })
+    } catch (e) {
+      setState((s) => ({ id: projectId, data: s.id === projectId ? s.data : null, error: (e as Error).message }))
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const active = state.id === projectId ? state : { data: null, error: null }
+  return { news: active.data, error: active.error, syncing, sync, loadMore: () => setLimit((n) => Math.min(600, n + 120)) }
 }
 
 export function useProjectData<T>(projectId: string, fetchData: (id: string) => Promise<T>) {

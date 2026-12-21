@@ -323,7 +323,7 @@ export class SyncEngine {
       for (const helper of helpers) {
         const work = readConversation(helper)
         const owner = work.firstTs !== null ? store.entryForAgent(file.id, helper.id, work.firstTs) : null
-        if (owner) store.saveAgentWork(file.id, owner, helper.id, [], [], work.tokens)
+        if (owner) store.saveAgentWork(file.id, owner, helper.id, [], [], work.tokens, work.models)
       }
       store.saveSession(file.id, {
         project: folder ? projectKey(folder) : NO_PROJECT, title: redact(title), titleSource: info?.title ? 'generated' : 'prompt', meta, path: file.path, size: file.size, mtime: file.mtimeMs, offset: file.size,
@@ -343,7 +343,7 @@ export class SyncEngine {
       const owner = raw && this.store.entryForAgent(file.sessionId, agent.id, raw.ts)
       if (!raw || !owner) continue
       const work = finalizeEntry(raw, roots, home)
-      this.store.saveAgentWork(file.sessionId, owner, agent.id, work.files, work.activities, work.tokens)
+      this.store.saveAgentWork(file.sessionId, owner, agent.id, work.files, work.activities, work.tokens, work.models)
     }
   }
 }

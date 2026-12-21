@@ -23,7 +23,7 @@ child.stderr.on('data', (d) => (out += d))
 const timer = setTimeout(() => child.kill(), 20_000)
 child.on('exit', (code) => {
   clearTimeout(timer)
-  rmSync(data, { recursive: true })
+  rmSync(data, { recursive: true, force: true, maxRetries: 5 })
   const found = /^CHECK (.*)$/m.exec(out)
   const result = found && JSON.parse(found[1])
   const ok = code === 0 && result?.page && !result.errors.length

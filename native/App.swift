@@ -70,6 +70,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
   private var quitting = false
   private let messages = Messages()
   private var watching: NSKeyValueObservation?
+  private var statusBar: StatusBar?
   private var devURL: URL? { environment["BUILDLOG_DEV_URL"].flatMap(URL.init(string:)) }
 
   override init() {
@@ -83,6 +84,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.mainMenu = menu()
+    if environment["BUILDLOG_CHECK"] == nil {
+      statusBar = StatusBar(open: { [unowned self] in
+        NSApp.activate(ignoringOtherApps: true)
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+      }, refresh: { [unowned self] in backend.post { self.backend.call("__refreshLimits") } })
+    }
     backend = Engine(name: "main", script: resources.appendingPathComponent("main/index.js")) { [unowned self] engine in
       engine.define("dataDir") { [dataDir] c in c.make(dataDir) }
       engine.define("send") { [unowned self] c in
@@ -188,6 +195,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     case "look":
       look = Look(options)
       applyLook()
+      answer(nil)
+    case "limits":
+      statusBar?.update(options)
       answer(nil)
     case "reveal":
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: options["path"] as? String ?? "/")])

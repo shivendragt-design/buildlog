@@ -50,6 +50,7 @@ export interface UsageRow {
   sessionId: string
   ts: number
   tokens: TokenUse
+  models?: string[]
 }
 
 export interface PlanLimit {
@@ -101,10 +102,17 @@ export interface T3Bucket {
   partial: boolean
 }
 
+export interface T3HourBucket {
+  ts: number
+  provider: string
+  tokens: TokenUse
+}
+
 export interface T3Summary {
   since: string
   until: string
   zone: string
   at: number
   buckets: T3Bucket[]
+  dayHours?: T3HourBucket[]
 }

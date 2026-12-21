@@ -61,3 +61,14 @@ describe('plan limits', () => {
     expect(told).toEqual([{ antigravity: answer }])
   })
 })
+
+it('only checks limits for selected providers, including an empty selection', () => {
+  const asked: string[] = []
+  const probe = (id: string) => async () => { asked.push(id); return null }
+  const reader = new LimitReader('/', () => {}, {
+    claude: probe('claude'), chatgpt: probe('chatgpt'), antigravity: probe('antigravity'),
+  })
+  reader.refresh(true, [])
+  reader.refresh(true, ['chatgpt'])
+  expect(asked).toEqual(['chatgpt'])
+})

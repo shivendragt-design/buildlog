@@ -57,7 +57,8 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
   const isClaude = session.agent === 'claude'
   const name = AGENT_NAMES[session.agent]
   const provider = useProvider(session.agent, session.id)
-  const options = isClaude ? chat?.options ?? saved : { ...saved, model: provider.model }
+  const providerModels = chat?.reasoning ? provider.models.map((model) => ({ ...model, ...chat.reasoning })) : provider.models
+  const options = isClaude ? chat?.options ?? saved : chat?.options ?? provider.options
   const prompts = useMemo(() => entries.filter((e) => e.counted && e.kind === 'prompt'), [entries])
   const recent = prompts.slice(-shown)
   const details = useDetails(session.id, recent)
@@ -82,7 +83,7 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
   }
   const changeOptions = (next: ChatOptions) => {
     if (isClaude) onOptions(next)
-    else provider.select(next.model)
+    else provider.selectOptions(next)
     void api.setChatOptions(session.id, next)
   }
   const send = async (text: string, images: ChatImage[]) => {
@@ -120,7 +121,16 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
         </MessageScroller>
         <div className="scroll-area-header shrink-0"><div className="mx-auto w-full max-w-3xl px-5 pt-1 pb-4 md:px-8">
           {provider.error && !busy ? (
-            <Notice title={name + ' is unavailable'} text={provider.error} action={<Button variant="outline" size="sm" onClick={provider.retry}>Check again</Button>} />
+            <Notice title={name + ' is unavailable'} text={provider.error} action={
+              <div className="flex items-center gap-2">
+                {provider.signedOut && (
+                  <Button size="sm" disabled={provider.connecting} onClick={() => void provider.connect()}>
+                    {provider.connecting ? 'Signing in…' : `Sign in to ${name}`}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" disabled={provider.connecting} onClick={provider.retry}>Check again</Button>
+              </div>
+            } />
           ) : provider.loading && !busy ? <Spinner /> : isClaude && !claude ? null : isClaude && claude && !ready ? (
             <Notice title="Claude Code is not ready" text={claude.message} action={<Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>} />
           ) : gone ? (
@@ -130,7 +140,7 @@ function ChatBody({ session, entries, beside, claude, options: saved, models, on
               text={elsewhere === 'busy' ? 'Wait until it is done there. You can carry on here once it finishes.' : 'If you continue here, the other app will not see the new messages until you open the session there again.'}
               action={elsewhere === 'idle' ? <Button variant="outline" size="sm" onClick={() => setHere(true)}>Continue here</Button> : undefined} />
           ) : (
-            <Composer claude={isClaude} meter={meter} options={options} models={isClaude ? models : provider.models} onOptions={changeOptions} running={busy} waiting={last?.status === 'waiting'} draft={draft} onDraft={setDraft} onSend={(text, images) => void send(text, images)} onStop={() => void api.stopChat(session.id)}
+            <Composer agent={session.agent} claude={isClaude} meter={meter} options={options} models={isClaude ? models : providerModels} onOptions={changeOptions} running={busy} waiting={last?.status === 'waiting'} draft={draft} onDraft={setDraft} onSend={(text, images) => void send(text, images)} onStop={() => void api.stopChat(session.id)}
               placeholder={busy ? name + ' is working. Stop it to send something else' : 'Ask for a change, or ask a question'}
               note={<>{name} can change files in {where}. {isClaude && 'Uses your Claude plan.'}</>} />
           )}

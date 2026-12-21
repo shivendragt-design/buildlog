@@ -6,7 +6,7 @@ import { fromContents, fromHunks, fromNewFile, fromReplacement, type Hunk, type 
 import { extractPrompt } from './text'
 
 /** Raise this when parsing improves: stored sessions are re-read from their transcripts. */
-export const PARSER_VERSION = 9
+export const PARSER_VERSION = 10
 
 type Json = Record<string, any>
 
@@ -41,6 +41,7 @@ export interface RawEntry {
   activities: Activity[]
   decisions: Decision[]
   tokens: TokenUse
+  models?: string[]
   /** agentId → id of the activity that started that subagent. */
   agents: Record<string, string>
 }
@@ -373,6 +374,7 @@ export class TranscriptParser {
     const now = priceReply({ read: Math.max(before.read, tokens.read), written: Math.max(before.written, tokens.written), reused: Math.max(before.reused, tokens.reused) }, name, writes, hour)
     if (owner) {
       this.touch(owner).tokens = accumulate(owner.tokens, now, before)
+      if (name && name !== '<synthetic>') owner.models = owner.models?.includes(name) ? owner.models : [...(owner.models ?? []), name]
     }
     if (seen) Object.assign(seen, { tokens: now, writes, hour, model: name })
     else {

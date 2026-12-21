@@ -1,11 +1,23 @@
+import type { ChatOptions } from '@shared/chat'
 import type { Agent, AgentEvent, AgentRun, AgentStart } from './agent'
-import { jsonProcess } from './providers'
+import { formatEffort, jsonProcess, validEffort } from './providers'
+
+const AGY_MODE_CANDIDATES: Record<ChatOptions['mode'], string[]> = {
+  ask: ['default', 'ask', 'sandbox'],
+  edits: ['accept-edits', 'acceptEdits', 'edits'],
+  auto: ['auto'],
+  plan: ['plan'],
+}
 
 /** One Antigravity ACP connection per open chat. The native ID also keys the transcript importer. */
 class Connection {
   private seq = 0
   private pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   private permissions = new Map<string, { id: number; allow?: string; deny?: string }>()
+  private availableModes = new Set<string>()
+  private effortConfigId: string | null = null
+  private effortValues = new Set<string>()
+  private defaultEffort?: string
   private child
   private turn = ''
   emit?: (event: AgentEvent) => void
@@ -49,6 +61,16 @@ class Connection {
     try {
       await this.call('initialize', { protocolVersion: 1, clientCapabilities: {} })
       const result = await this.call(sessionId ? 'session/resume' : 'session/new', { cwd, sessionId, mcpServers: [] })
+      const modes = Array.isArray(result?.modes?.availableModes) ? result.modes.availableModes : []
+      this.availableModes = new Set(modes.map((m: any) => m?.id).filter((id: unknown): id is string => typeof id === 'string'))
+      const configs = Array.isArray(result?.configOptions) ? result.configOptions : []
+      const effortCfg = configs.find((c: any) => c?.category === 'thought_level' || /effort|thought/i.test(String(c?.id ?? '')))
+      if (effortCfg && typeof effortCfg.id === 'string') {
+        this.effortConfigId = effortCfg.id
+        const opts = Array.isArray(effortCfg.options) ? effortCfg.options : []
+        this.effortValues = new Set(opts.map((o: any) => o?.value ?? o?.id).filter((v: unknown): v is string => validEffort(v)))
+        if (this.effortValues.has(effortCfg.currentValue)) this.defaultEffort = effortCfg.currentValue
+      }
       const id = sessionId ?? result.sessionId
       if (!id) throw new Error('Antigravity returned no session ID.')
       return id
@@ -58,14 +80,24 @@ class Connection {
     } finally { clearTimeout(timer) }
   }
 
+  private resolveModeId(mode: ChatOptions['mode']): string | null {
+    const candidates = AGY_MODE_CANDIDATES[mode] ?? []
+    if (!this.availableModes.size) return candidates[0] ?? null
+    return candidates.find((id) => this.availableModes.has(id)) ?? null
+  }
+
   run(start: AgentStart, emit: (event: AgentEvent) => void): AgentRun {
     this.emit = emit
     const { sessionId } = start
-    let modelId = start.options.model
+    let current = start.options
     const close = () => this.child.kill()
     return {
       pid: this.child.pid ?? null, close,
-      setOptions(next) { modelId = next.model },
+      reasoning: this.effortValues.size ? {
+        efforts: [...this.effortValues].map((id) => formatEffort(id)),
+        defaultEffort: this.defaultEffort,
+      } : undefined,
+      setOptions(next) { current = next },
       stop: () => {
         this.write({ method: 'session/cancel', params: { sessionId } })
         this.turn = ''
@@ -89,9 +121,21 @@ class Connection {
           this.permissions.clear()
           emit({ type: 'done', outcome: error ? 'failed' : 'done', text: null, error })
         }
-        this.call('session/set_model', { sessionId, modelId })
-          .then(() => this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }))
-          .then(() => finish(null), (e) => finish(e.message))
+        const runTurn = async () => {
+          const modeId = this.resolveModeId(current.mode)
+          if (this.availableModes.size > 0) {
+            if (!modeId) throw new Error(`Antigravity does not support ${current.mode} mode for this session.`)
+            await this.call('session/set_mode', { sessionId, modeId })
+          } else if (modeId && current.mode !== 'auto') {
+            await this.call('session/set_mode', { sessionId, modeId })
+          }
+          await this.call('session/set_model', { sessionId, modelId: current.model })
+          if (this.effortConfigId && validEffort(current.effort) && (!this.effortValues.size || this.effortValues.has(current.effort))) {
+            await this.call('session/set_config_option', { sessionId, configId: this.effortConfigId, value: current.effort })
+          }
+          await this.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+        }
+        runTurn().then(() => finish(null), (e) => finish(e.message))
       },
     }
   }

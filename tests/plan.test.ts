@@ -5,7 +5,7 @@ import { EditorState, TextSelection, type Command } from '@tiptap/pm/state'
 import { describe, expect, it } from 'vitest'
 import { Store } from '../src/main/db'
 import { doneItems, highlighted, indentItem, moveBlock, moveTo, planExtensions, restoreDone, setDone, tickItem, tidy } from '../src/renderer/src/lib/plan-editor'
-import { itemDetails, planPicks, planRequest, plainText, type PlanDoc, type PlanNode } from '../src/shared/plan'
+import { addTaskToDoc, EMPTY_PLAN, itemDetails, matchingTask, mergePlanDocs, planPicks, planRequest, planTasks, plainText, restoreDoneInDoc, toggleTaskInDoc, updateTaskInDoc, type PlanDoc, type PlanNode } from '../src/shared/plan'
 import { redact } from '../src/shared/redact'
 import { tempDir } from './transcript'
 
@@ -223,11 +223,22 @@ describe('copying for Claude', () => {
   })
 })
 
+it('tracks an edited task across shifted positions and refuses ambiguous matches', () => {
+  const original = planTasks(doc(tasks(item('A'), item('B'), item('C'))))[1]!
+  expect(matchingTask(planTasks(doc(tasks(item('B'), item('C')))), original)?.id).toBe('0.0')
+  expect(matchingTask(planTasks(doc(tasks(item('B'), item('B')))), original)).toBe(undefined)
+  expect(matchingTask(planTasks(doc(tasks(item('A'), item('C')))), original)).toBe(undefined)
+})
+
 it('keeps one plan per project in the local database', () => {
   const dir = tempDir()
   const path = join(dir, 'plans.db')
   let store = new Store(path)
   expect(store.plan('/a')).toBeNull()
+  store.savePlan('/a', doc(p('Newer')), null)
+  expect(() => store.savePlan('/a', EMPTY_PLAN, null)).toThrow()
+  expect(() => store.savePlan('/a', EMPTY_PLAN, doc(p('Older')))).toThrow()
+  expect(plainText(store.plan('/a')!)).toBe('Newer')
   store.savePlan('/a', doc(p('First')))
   store.savePlan('/a', { ...doc(p('Second')), attrs: { done: [{ id: 'x', at: 1, under: null, item: item('Old') }] } })
   store.savePlan('/b', doc(p('Other')))
@@ -238,4 +249,80 @@ it('keeps one plan per project in the local database', () => {
   expect(plainText(store.plan('/b')!)).toBe('Other')
   store.close()
   rmSync(dir, { recursive: true, force: true })
+})
+
+describe('combined Plans page helpers and draft mapping', () => {
+  it('adds, updates, toggles to done, and restores tasks in PlanDoc JSON', () => {
+    let d = addTaskToDoc(EMPTY_PLAN, 'Build invoice PDF', 'Export via WebKit')
+    let tasks = planTasks(d)
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0]).toMatchObject({ title: 'Build invoice PDF', details: 'Export via WebKit', checked: false })
+
+    d = updateTaskInDoc(d, tasks[0]!.id, 'Build invoice PDF v2', 'With tax line')
+    tasks = planTasks(d)
+    expect(tasks[0]).toMatchObject({ title: 'Build invoice PDF v2', details: 'With tax line' })
+
+    d = toggleTaskInDoc(d, tasks[0]!.id, 1000, 'done-1')
+    expect(planTasks(d)).toEqual([])
+    expect(d.attrs?.done).toHaveLength(1)
+
+    d = restoreDoneInDoc(d, 'done-1')
+    expect(planTasks(d).map((t) => t.title)).toEqual(['Build invoice PDF v2'])
+    expect(d.attrs?.done).toEqual([])
+  })
+
+  it('creates draft project plans and maps them onto real folders with existing-plan merge', () => {
+    const dir = tempDir()
+    const store = new Store(join(dir, 'plans.db'))
+    expect(store.settings().startPage).toBe('plans')
+
+    const draft = store.createDraftPlan('draft:1', 'Invoice App', addTaskToDoc(EMPTY_PLAN, 'Draft task'))
+    expect(draft).toMatchObject({ projectId: 'draft:1', projectName: 'Invoice App', mapped: false })
+    expect(store.plans()).toHaveLength(1)
+
+    store.savePlan('/work/existing', addTaskToDoc(EMPTY_PLAN, 'Existing task'))
+    const mapped = store.mapPlanProject('draft:1', '/work/existing')
+    expect(mapped.mapped).toBe(true)
+    expect(mapped.projectId).toBe('/work/existing')
+    expect(planTasks(mapped.doc).map((t) => t.title)).toEqual(['Existing task', 'Draft task'])
+    expect(store.plan('draft:1')).toBeNull()
+    expect(mergePlanDocs(null, draft.doc)).toEqual(draft.doc)
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('keeps concurrent edits, nested lists, rich marks, and single-item undo intact', () => {
+    let d: PlanDoc = {
+      type: 'doc',
+      content: [{
+        type: 'taskList',
+        content: [
+          { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Task A' }] }] },
+          {
+            type: 'taskItem', attrs: { checked: false },
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Task B' }] },
+              { type: 'paragraph', content: [{ type: 'text', text: 'Important', marks: [{ type: 'bold' }] }] },
+              { type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Subtask B1' }] }] }] },
+            ],
+          },
+          { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Task C' }] }] },
+        ],
+      }],
+    }
+    const b = planTasks(d).find((t) => t.title === 'Task B')!
+    expect(b.details).toBe('**Important**')
+
+    // Task A finishes while Task B is being edited at its old position (0.1).
+    d = toggleTaskInDoc(d, '0.0', 2000, 'done-a')
+    d = addTaskToDoc(d, 'Task D')
+    d = updateTaskInDoc(d, b.id, 'Task B edited', b.details, b.title)
+    expect(planTasks(d).map((t) => t.title)).toEqual(['Task B edited', 'Subtask B1', 'Task C', 'Task D'])
+    expect(planTasks(d)[0]!.details).toBe('**Important**')
+
+    // Undo restores only Task A without discarding Task B edit or Task D.
+    d = restoreDoneInDoc(d, 'done-a')
+    expect(planTasks(d).map((t) => t.title)).toEqual(['Task B edited', 'Subtask B1', 'Task C', 'Task D', 'Task A'])
+  })
 })

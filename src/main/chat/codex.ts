@@ -5,7 +5,7 @@ import { finalizeEntry } from '../transcript/finalize'
 import { priceReply } from '../pricing'
 import { NO_TOKENS } from '@shared/usage'
 import type { Agent, AgentEvent, AgentRun, AgentStart } from './agent'
-import { jsonProcess } from './providers'
+import { jsonProcess, validEffort } from './providers'
 
 export class CodexAgent implements Agent {
   readonly id = 'chatgpt'
@@ -25,9 +25,11 @@ export class CodexAgent implements Agent {
       send(id, prompt) {
         stopped = false
         const ts = Date.now()
-        const { model } = options
-        const args = ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check']
+        const { model, effort, mode } = options
+        const sandbox = mode === 'ask' || mode === 'plan' ? 'read-only' : 'workspace-write'
+        const args = ['exec', '--json', '--sandbox', sandbox, '--skip-git-repo-check']
         if (model !== 'default') args.push('--model', model)
+        if (validEffort(effort)) args.push('-c', `model_reasoning_effort=${effort}`)
         if (native) args.push('resume', native)
         args.push('-')
         let tokens = NO_TOKENS
@@ -55,13 +57,14 @@ export class CodexAgent implements Agent {
               const old = store.session(sessionId)
               const entry = finalizeEntry({
                 id, seq: (old?.promptCount ?? 0) + 1, kind: 'prompt', ts, endTs, prompt, images: 0, queued: false, rewound: false,
-                interrupted: stopped, failure, finished: true, replies: texts.length, cwd, texts, recap: null, files: [], activities: [], decisions: [], tokens, agents: {},
+                interrupted: stopped, failure, finished: true, replies: texts.length, cwd, texts, recap: null, files: [], activities: [], decisions: [], tokens,
+                ...(model && model !== 'default' && { models: [model] }), agents: {},
               }, [cwd], homedir())
               store.saveEntry(sessionId, entry)
               store.saveSession(sessionId, {
                 project: cwd, title: old?.title ?? entry.prompt.slice(0, 80), titleSource: 'prompt',
                 meta: { ...emptyState().meta, startedAt: old?.startedAt ?? ts, updatedAt: endTs, firstCwd: cwd },
-                path: cwd, size: 0, mtime: endTs, offset: 0, print: '', agents: '', parser: 0, state: JSON.stringify({ native, model }), app: 'chatgpt',
+                path: cwd, size: 0, mtime: endTs, offset: 0, print: '', agents: '', parser: 0, state: JSON.stringify({ native, model, effort, mode }), app: 'chatgpt',
               })
             })
           } catch (e) { failure = 'Could not save the Codex turn. ' + String(e) }

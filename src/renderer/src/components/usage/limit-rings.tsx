@@ -1,3 +1,4 @@
+import { useEnabledProviders } from '@/components/providers'
 import { Hint } from '@/components/hint'
 import { HIGH, resetText } from '@/components/usage/meter'
 import { useProviderLimits } from '@/hooks/use-usage'
@@ -6,11 +7,11 @@ import { cn } from '@/lib/utils'
 import type { AgentId } from '@shared/chat'
 import type { PlanLimits } from '@shared/usage'
 
-/** The colours of their marks. The green is lighter or darker than the mark's, so it stays apart from the orange for colour-blind eyes. */
+/** The colours of their marks, pulled from the active theme's CSS tokens. */
 const PROVIDERS: { id: AgentId; name: string; color: string }[] = [
-  { id: 'claude', name: 'Claude', color: 'text-[#d97757]' },
-  { id: 'chatgpt', name: 'Codex', color: 'text-emerald-700 dark:text-emerald-400' },
-  { id: 'antigravity', name: 'Antigravity', color: 'text-[#4285f4]' },
+  { id: 'claude', name: 'Claude', color: '[--dial:var(--provider-claude)]' },
+  { id: 'chatgpt', name: 'Codex', color: '[--dial:var(--provider-chatgpt)]' },
+  { id: 'antigravity', name: 'Antigravity', color: '[--dial:var(--provider-antigravity)]' },
 ]
 
 const SIZE = 48
@@ -20,7 +21,7 @@ function Ring({ r, used }: { r: number; used: number | null }) {
   const round = 2 * Math.PI * r
   return (
     <>
-      <circle cx={MIDDLE} cy={MIDDLE} r={r} stroke="currentColor" className="opacity-20" />
+      <circle cx={MIDDLE} cy={MIDDLE} r={r} stroke="currentColor" data-ring-track style={{ opacity: 'var(--ring-track-opacity, 0.2)' }} />
       {used !== null && used > 0 && <circle cx={MIDDLE} cy={MIDDLE} r={r} stroke="currentColor" strokeLinecap="round" strokeDasharray={`${Math.max(0.01, used) * round} ${round}`} />}
     </>
   )
@@ -41,9 +42,11 @@ function windowOf(limits: PlanLimits | undefined, id: string) {
  */
 export function LimitRings({ onOpen }: { onOpen: () => void }) {
   const all = useProviderLimits()
+  const enabled = useEnabledProviders()
+  if (!enabled.length) return null
   return (
-    <div role="group" aria-label="Plan limits used" className="grid grid-cols-3 px-2 pb-1">
-      {PROVIDERS.map(({ id, name, color }) => {
+    <div role="group" aria-label="Plan limits used" data-limit-group className="mx-2 grid grid-flow-col auto-cols-fr gap-1">
+      {PROVIDERS.filter(p => enabled.includes(p.id)).map(({ id, name, color }) => {
         const limits = all[id]
         const hours = windowOf(limits, 'five_hour')
         const week = windowOf(limits, 'seven_day')
@@ -66,16 +69,18 @@ export function LimitRings({ onOpen }: { onOpen: () => void }) {
           >
             <button
               type="button"
+              data-limit-widget
+              data-provider={id}
               onClick={onOpen}
               aria-label={`${name}: ${hours.used === null ? '5-hour limit not known' : `${hours.text} of the 5-hour limit used`}, ${week.used === null ? 'weekly limit not known' : `${week.text} of the weekly limit used`}. Open usage`}
-              className="flex flex-col items-center gap-0.5 rounded-md py-1.5 tabular-nums outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+              className={cn('flex flex-col items-center gap-0.5 rounded-md py-1.5 tabular-nums outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring', color)}
             >
               <span className="relative grid size-12 place-items-center">
-                <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className={cn('absolute inset-0 -rotate-90', color)} fill="none" strokeWidth={3} aria-hidden>
+                <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className="absolute inset-0 -rotate-90 text-(--dial)" fill="none" strokeWidth={3} aria-hidden>
                   <Ring r={22} used={week.used} />
                   <Ring r={17} used={hours.used} />
                 </svg>
-                <span className={cn('text-[11px] leading-none', ink(hours.used))}>{hours.text.replace('%', '')}</span>
+                <span className={cn('leading-none', hours.text === '100%' ? 'text-[9px]' : 'text-[11px]', ink(hours.used))}>{hours.text}</span>
               </span>
               <span className={cn('text-[11px] leading-4', ink(week.used))}>{week.text}<span className="font-normal text-subtle"> wk</span></span>
             </button>

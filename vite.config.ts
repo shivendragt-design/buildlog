@@ -10,5 +10,5 @@ export default defineConfig({
       '@shared': resolve(import.meta.dirname, 'src/shared'),
     },
   },
-  test: { include: ['tests/**/*.test.ts'], environment: 'node' },
+  test: { include: ['tests/**/*.test.ts', 'src/renderer/src/**/*.test.tsx'], environment: 'node' },
 })

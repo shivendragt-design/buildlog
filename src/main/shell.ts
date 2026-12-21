@@ -1,3 +1,4 @@
+import type { ProviderLimits } from '@shared/usage'
 import type { Host } from '../runtime/host'
 
 /** The native window around the app (native/App.swift). Everything that is macOS and not Buildlog goes through here. */
@@ -66,6 +67,9 @@ export interface Look {
 export const dataDir = (): string => host.dataDir()
 export const openWindow = (look: Look): void => void ask('window', look)
 export const setLook = (look: Look): void => void ask('look', look)
+/** The plan-limit rings in the menu bar. `refresh` runs when "Refresh Now" is chosen there. */
+export const showLimits = (limits: ProviderLimits): void => void ask('limits', limits)
+export const onRefreshLimits = (refresh: () => void): void => void (scope.__refreshLimits = refresh)
 export const reveal = (path: string): void => void ask('reveal', { path })
 export const chooseFolder = (options: { title: string; message: string; hidden?: boolean; create?: boolean }): Promise<string | null> => ask('choose-folder', options)
 export const chooseFile = (options: { title: string; name: string; type: string }): Promise<string | null> => ask('save-file', options)

@@ -46,7 +46,7 @@ export function PlanPanel({ project }: { project: PlanOwner }) {
 }
 
 /** Saves shortly after the last change, and at once when the page goes away. */
-function useSaving(editor: Editor, projectId: string) {
+function useSaving(editor: Editor, projectId: string, lastWritten: React.MutableRefObject<string | null>) {
   const [failed, setFailed] = useState<string | null>(null)
   const [save, setSave] = useState<() => void>(() => () => {})
   useLayoutEffect(() => {
@@ -55,7 +55,9 @@ function useSaving(editor: Editor, projectId: string) {
     const write = () => {
       clearTimeout(timer)
       dirty = false
-      window.buildlog.savePlan(projectId, editor.getJSON() as PlanDoc).then(() => setFailed(null), (e) => {
+      const doc = editor.getJSON() as PlanDoc
+      lastWritten.current = JSON.stringify(doc)
+      window.buildlog.savePlan(projectId, doc).then(() => setFailed(null), (e) => {
         dirty = true
         setFailed(errorText(e))
       })
@@ -67,7 +69,11 @@ function useSaving(editor: Editor, projectId: string) {
     }
     const closing = () => {
       settleTicks(editor)
-      if (dirty && window.buildlog.savePlanNow(projectId, editor.getJSON() as PlanDoc)) dirty = false
+      if (dirty) {
+        const doc = editor.getJSON() as PlanDoc
+        lastWritten.current = JSON.stringify(doc)
+        if (window.buildlog.savePlanNow(projectId, doc)) dirty = false
+      }
     }
     editor.on('update', changed)
     window.addEventListener('beforeunload', closing)
@@ -79,12 +85,13 @@ function useSaving(editor: Editor, projectId: string) {
       editor.off('update', changed)
       window.removeEventListener('beforeunload', closing)
     }
-  }, [editor, projectId])
+  }, [editor, projectId, lastWritten])
   return { failed, save }
 }
 
 function PlanEditor({ project, plan }: { project: PlanOwner; plan: PlanDoc }) {
   const page = useRef<HTMLDivElement>(null)
+  const lastWritten = useRef<string | null>(null)
   const [copying, setCopying] = useState<PlanDoc | null>(null)
   const extensions = useMemo(() => planExtensions(PlanTaskItem), [])
   const editor = useEditor({
@@ -102,6 +109,14 @@ function PlanEditor({ project, plan }: { project: PlanOwner; plan: PlanDoc }) {
       },
     },
   })
+  useEffect(() => {
+    return window.buildlog.onPlanChanged((event) => {
+      if (event.projectId !== project.id || !event.doc || editor.isDestroyed) return
+      const incoming = JSON.stringify(event.doc)
+      if (incoming === lastWritten.current || incoming === JSON.stringify(editor.getJSON())) return
+      editor.commands.setContent(event.doc, { emitUpdate: false })
+    })
+  }, [editor, project.id])
   const { kind, done, some, chosen } = useEditorState({
     editor,
     selector: ({ editor: e }) => {
@@ -109,7 +124,7 @@ function PlanEditor({ project, plan }: { project: PlanOwner; plan: PlanDoc }) {
       return { kind: blockKind(e.state), done: doneItems(e.state.doc), some: picks.length > 0, chosen: highlighted(e.state, picks) }
     },
   })
-  const { failed, save } = useSaving(editor, project.id)
+  const { failed, save } = useSaving(editor, project.id, lastWritten)
 
   // Highlighted lines are copied at once. Otherwise the window asks what to take.
   const copy = () => {

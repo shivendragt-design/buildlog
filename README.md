@@ -216,14 +216,15 @@ Every project has a **Plan** tab: one page for what you want to change or add, w
 
 ## What's new
 
-Every project has a **What's new** tab: new features, design changes and fixes across all its sessions, newest first and grouped by day. Each is marked New, Design, Fixed or Removed. Click one for its details, or to open the request it came from. Questions, publishing, installs, notes, tests and setup are left out.
+Every project has a **What's new** tab. For git repositories, Buildlog reads your local commit history (`git log`) directly — trusting your commit subjects and bodies without rewriting them — and lets you press **Sync PRs** to fetch GitHub pull requests via the installed `gh` CLI and group commits underneath each PR. When a commit or PR matches a Buildlog session or request, you can jump straight to it. Folders that are not git repositories fall back to local session change summaries (`src/main/whats-new.ts`).
 
-It is written on this computer, without AI, so it uses no tokens and sends nothing. Buildlog takes the line of Claude's reply that says what changed, and drops what is about the work itself, such as "nothing is committed" or "all tests pass". A request whose reply never says what changed is left out. Labels are a best guess, and a change that a fork repeats is listed once. The rules are in `src/main/whats-new.ts`.
+It runs on this computer without AI, so it uses no tokens.
 
 ## Privacy
 
 - Everything is stored in one SQLite file. Settings shows where it is.
 - Buildlog uploads nothing itself, and the window's security policy blocks all network access. To show your plan limits, it runs your signed-in `claude`, `codex` and `agy` tools, which contact their own services. Nothing from your sessions is part of that.
+- Pressing **Sync PRs** on a project's **What's new** tab runs your local `gh pr list` command for that repository and caches the PR metadata in SQLite. Pressing **Sign in** runs your local `codex login` or `agy login` tool.
 - Plans stay in that file too. They are never sent to Claude, only copied when you choose to.
 - Session history goes to Claude only when you generate documentation or a story, rewrite a section, or ask a question. Buildlog says what is sent before it starts. It runs `claude -p` through your own account with every tool turned off, outside your project, without saving or resuming a session.
 - The provider you select in chat can read and change files in your project. It starts only when you send a message, only in the folder you picked or the session's own folder, and only that session's history is used. Claude can change files there, as in Claude Code itself. Keys Buildlog recognises are hidden in what the chat shows, but Claude itself still sees your files.

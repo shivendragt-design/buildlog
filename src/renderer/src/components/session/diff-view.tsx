@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { useKept } from '@/hooks/use-kept'
 import { firstLines } from '@/lib/lines'
+import { whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 interface Line {
@@ -64,7 +65,7 @@ export function DiffView({ id = '', patch, truncated }: { id?: number | string; 
         <div className="flex items-center gap-3 border-t px-2 py-1 text-xs text-subtle">
           {total > FIRST && (
             <Button variant="ghost" size="xs" onClick={() => setAll(!all)}>
-              {all ? 'Show less' : `Show all ${total.toLocaleString()} lines`}
+              {all ? 'Show less' : `Show all ${whole(total)} lines`}
             </Button>
           )}
           {truncated && <span className="px-1">This change was very large, so only the first part was kept.</span>}

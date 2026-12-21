@@ -168,6 +168,59 @@ export interface Change {
   files: string[]
 }
 
+export interface GitCommitNews {
+  hash: string
+  shortHash: string
+  author: string
+  ts: number
+  subject: string
+  body: string
+  kind: ChangeKind
+  files: string[]
+  additions: number
+  deletions: number
+  prNumbers: number[]
+  sessionId: string | null
+  sessionTitle: string | null
+  entryId: string | null
+}
+
+export interface PullRequestNews {
+  number: number
+  title: string
+  body: string
+  state: 'OPEN' | 'MERGED' | 'CLOSED'
+  isDraft: boolean
+  url: string
+  author: string
+  headBranch: string
+  baseBranch: string
+  createdAt: number
+  updatedAt: number
+  mergedAt: number | null
+  ts: number
+  kind: ChangeKind
+  mergeCommitHash: string | null
+  additions: number
+  deletions: number
+  changedFiles: number
+  commits: GitCommitNews[]
+  sessionId: string | null
+  sessionTitle: string | null
+  entryId: string | null
+}
+
+export interface ProjectNews {
+  mode: 'git' | 'sessions'
+  isGitRepo: boolean
+  prs: PullRequestNews[]
+  commits: GitCommitNews[]
+  changes: Change[]
+  hasMore?: boolean
+  fetchedAt: number | null
+  prError: string | null
+}
+
 export interface EntryDetail {
   id: string
   prompt: string
@@ -242,8 +295,27 @@ export const baseTheme = (theme: Theme): 'system' | 'light' | 'dark' => (theme =
 /** These draw the window as separate panels, and can show a session's numbers above its timeline. */
 export const isPanelTheme = (theme: Theme): theme is 'daylight' | 'tiles' => theme === 'daylight' || theme === 'tiles'
 
+export interface ProjectPlan {
+  projectId: string
+  projectName: string
+  projectPath: string | null
+  mapped: boolean
+  doc: PlanDoc
+  updatedAt: number
+}
+
+export interface PlanChangeEvent {
+  projectId: string
+  doc?: PlanDoc
+  updatedAt?: number
+  removed?: boolean
+}
+
 export interface Settings {
+  enabledProviders?: SessionApp[]
   theme: Theme
+  /** Initial view when opening Buildlog. Defaults to 'plans'. */
+  startPage?: 'plans' | 'sessions'
   /** The session's numbers above its timeline, in the themes that have them. */
   summary: boolean
   autoSync: boolean
@@ -252,6 +324,15 @@ export interface Settings {
   chat: ChatOptions
   /** As Claude Code last listed them. */
   chatModels: ChatModel[]
+  /** Remembered options and cached models for non-Claude providers. */
+  providerOptions?: Partial<Record<SessionApp, ChatOptions>>
+  providerModelsCache?: Partial<Record<SessionApp, ChatModel[]>>
+}
+
+export interface ProviderStatus {
+  agent: SessionApp
+  state: 'ready' | 'missing' | 'signed-out' | 'error'
+  message: string
 }
 
 export interface ClaudeStatus {
@@ -564,9 +645,15 @@ export interface BuildlogApi {
   exportSession(sessionId: string, format: 'markdown' | 'json'): Promise<string | null>
   projectTimeline(projectId: string): Promise<ProjectEntry[]>
   searchProject(projectId: string, query: string): Promise<SearchHit[]>
-  getWhatsNew(projectId: string): Promise<Change[]>
+  getWhatsNew(projectId: string, limit?: number): Promise<ProjectNews>
+  syncWhatsNew(projectId: string, limit?: number): Promise<ProjectNews>
   getPlan(projectId: string): Promise<PlanDoc | null>
-  savePlan(projectId: string, doc: PlanDoc): Promise<void>
+  getPlans(): Promise<ProjectPlan[]>
+  savePlan(projectId: string, doc: PlanDoc, expected?: PlanDoc | null): Promise<void>
+  createDraftPlan(name: string): Promise<ProjectPlan>
+  renamePlanProject(projectId: string, name: string): Promise<void>
+  deleteDraftPlan(projectId: string): Promise<void>
+  mapPlanProject(draftId: string, folderPath: string): Promise<ProjectPlan>
   /** Blocks until it is saved. Only for when the window is closing. */
   savePlanNow(projectId: string, doc: PlanDoc): boolean
   storySetup(projectId: string): Promise<StorySetup>
@@ -585,6 +672,8 @@ export interface BuildlogApi {
   /** Every chat this app run has had, with what Claude has said so far. */
   listChats(): Promise<ChatSnapshot[]>
   /** Starts Claude in a project folder. Returns the new session's id. */
+  providerStatus(agent: SessionApp): Promise<ProviderStatus>
+  connectProvider(agent: SessionApp): Promise<ProviderStatus>
   providerModels(agent: SessionApp): Promise<ChatModel[]>
   startChat(projectPath: string, prompt: string, images: ChatImage[], options: ChatOptions, agent?: SessionApp): Promise<string>
   sendChat(sessionId: string, prompt: string, images: ChatImage[], options: ChatOptions): Promise<void>
@@ -600,6 +689,7 @@ export interface BuildlogApi {
   /** Only the agents that have something new. */
   onProviderLimits(listener: (limits: ProviderLimits) => void): () => void
   onChanged(listener: (sessionIds: string[]) => void): () => void
+  onPlanChanged(listener: (event: PlanChangeEvent) => void): () => void
   onSyncStatus(listener: (status: SyncStatus) => void): () => void
   onAiEvent(listener: (event: AiEvent) => void): () => void
 }

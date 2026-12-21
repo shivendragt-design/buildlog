@@ -146,7 +146,12 @@ export function readT3(file: T3Conversation) {
   let index = -1
   for (const sample of file.samples) {
     while (index + 1 < entries.length && entries[index + 1]!.ts <= sample.ts) index++
-    if (index >= 0) entries[index]!.tokens = addTokens(entries[index]!.tokens, sample.tokens)
+    if (index >= 0) {
+      entries[index]!.tokens = addTokens(entries[index]!.tokens, sample.tokens)
+      if (sample.model && !entries[index]!.models?.includes(sample.model)) {
+        entries[index]!.models = [...(entries[index]!.models ?? []), sample.model]
+      }
+    }
   }
   return { entries, meta, helper: false }
 }

@@ -53,14 +53,17 @@ export function duration(ms: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
-export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+const NUMBER = new Intl.NumberFormat('en-US')
+export const whole = (n: number) => NUMBER.format(n)
+
+export const count = (n: number, one: string, many = `${one}s`) => `${whole(n)} ${n === 1 ? one : many}`
 
 /** 950, 9.8k, 182k, 1.2M */
 export function tokenCount(n: number): string {
   if (n < 1_000) return String(Math.round(n))
   if (n < 9_950) return `${+(n / 1_000).toFixed(1)}k`
   if (n < 999_500) return `${Math.round(n / 1_000)}k`
-  return n < 9_950_000 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e6).toLocaleString()}M`
+  return n < 9_950_000 ? `${+(n / 1e6).toFixed(1)}M` : `${whole(Math.round(n / 1e6))}M`
 }
 
 /** Anything above nothing shows as at least 1%, and 100% only when it is all gone. */

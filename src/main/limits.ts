@@ -90,10 +90,11 @@ export class LimitReader {
   private last = -Infinity
   constructor(private cwd: string, private learned: (limits: ProviderLimits) => void, private readers = ASK) {}
 
-  refresh(): void {
-    if (Date.now() - this.last < FRESH) return
+  refresh(force = false, enabled?: readonly AgentId[]): void {
+    if (!force && Date.now() - this.last < FRESH) return
     this.last = Date.now()
     for (const agent of Object.keys(this.readers) as AgentId[]) {
+      if (enabled && !enabled.includes(agent)) continue
       void this.readers[agent](this.cwd).then((limits) => limits && this.learned({ [agent]: limits }), () => {})
     }
   }

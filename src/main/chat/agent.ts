@@ -25,6 +25,7 @@ export interface AgentStart {
 }
 
 export interface AgentRun {
+  readonly reasoning?: Pick<ChatModel, 'efforts' | 'defaultEffort'>
   readonly pid: number | null
   send(id: string, prompt: string, images: ChatImage[]): void
   answer(key: string, answer: ChatAnswer): void

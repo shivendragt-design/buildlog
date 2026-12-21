@@ -30,6 +30,7 @@ export interface FinalEntry {
   files: FileChange[]
   activities: Activity[]
   tokens: TokenUse
+  models?: string[]
   agents: Record<string, string>
 }
 
@@ -120,6 +121,6 @@ export function finalizeEntry(raw: RawEntry, roots: string[], home: string): Fin
     rewound: raw.rewound, interrupted: raw.interrupted, failed: raw.failure !== null, finished: raw.finished || raw.kind === 'shell',
     counted: raw.kind === 'prompt' || (raw.kind === 'command' && (raw.replies > 0 || raw.prompt.includes(' '))),
     summary, summarySource, types: classifyChange(prompt, files, activities, points), report, narrative: texts.join('\n\n'), points,
-    decisions: raw.decisions.map((d) => ({ question: redact(d.question), answer: redact(d.answer), ...(d.options && { options: d.options.map(redact) }) })), files, activities, tokens: raw.tokens, agents: raw.agents,
+    decisions: raw.decisions.map((d) => ({ question: redact(d.question), answer: redact(d.answer), ...(d.options && { options: d.options.map(redact) }) })), files, activities, tokens: raw.tokens, ...(raw.models?.length && { models: raw.models }), agents: raw.agents,
   }
 }

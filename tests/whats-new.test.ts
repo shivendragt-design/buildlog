@@ -1,7 +1,9 @@
-import { rmSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Store } from '../src/main/db'
+import { classifyChangeKind, parseGitLog, projectNews, syncProjectNews } from '../src/main/project-news'
 import { SyncEngine } from '../src/main/sync/engine'
 import { headline, read, whatsNew } from '../src/main/whats-new'
 import { POTLUCK, savePotluck } from './potluck'
@@ -127,5 +129,160 @@ describe('finding the line that says what is new', () => {
   it('skips the parts of a reply that are about checking and what comes next', () => {
     const { details } = read('It is ready.\n\n**What changed**\n- **Tabs:** they share the same left edge.\n\n**Good to know**\n- Refresh the page before you start.\n\n**Next**\n- Add a search box to the page.')
     expect(details).toEqual([{ title: 'Tabs', text: 'They share the same left edge.' }])
+  })
+})
+
+describe('git commits and synced PRs in What is new', () => {
+  it('parses git log commits with numstat files and classifies kinds accurately', () => {
+    const raw = [
+      '\x1eabc123def456789\x1fabc123d\x1fAlice\x1f1770000100\x1ffix: prevent nested transaction crash (#4)\x1fAvoid starting a second SQLite transaction.\n\nCloses #4\x1d10\t2\tsrc/main/db.ts',
+      '\x1e999888777666555\x1f9998887\x1fAlice\x1f1770000000\x1fAdapt limit rings and widgets for all themes\x1f\x1d25\t4\tsrc/renderer/src/themes.css',
+    ].join('\n')
+    const commits = parseGitLog(raw)
+    expect(commits).toHaveLength(2)
+    expect(commits[0]).toMatchObject({
+      shortHash: 'abc123d',
+      kind: 'fixed',
+      subject: 'fix: prevent nested transaction crash (#4)',
+      additions: 10,
+      deletions: 2,
+      files: ['src/main/db.ts'],
+      prNumbers: [4],
+    })
+    expect(commits[1]!.kind).toBe('design')
+    expect(classifyChangeKind('Remove legacy electron builder config')).toBe('removed')
+    expect(classifyChangeKind('Add unified Plans page with draft projects')).toBe('new')
+    expect(classifyChangeKind('Add login button')).toBe('new')
+    expect(classifyChangeKind('Speed up chart data loading')).toBe('new')
+  })
+
+  it('reads real git commits, groups PR commits on sync, links matching sessions, and falls back for non-git folders', async () => {
+    const repo = join(dir, 'repo')
+    mkdirSync(join(repo, 'src'), { recursive: true })
+    const execAsync = (file: string, args: string[], cwd: string) =>
+      new Promise<string>((resolve, reject) => {
+        execFile(file, args, { cwd }, (err, stdout, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve(stdout)))
+      })
+    const git = (...args: string[]) => execAsync('git', args, repo)
+    await git('init')
+    await git('config', 'user.name', 'Test User')
+    await git('config', 'user.email', 'test@example.com')
+
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const v = 1\n')
+    await git('add', 'src/app.ts')
+    await git('commit', '-m', 'Add unified Plans main page', '-m', 'Combines open tasks across all projects.')
+    const firstSha = (await git('rev-parse', 'HEAD')).trim()
+
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const v = 2\n')
+    await git('add', 'src/app.ts')
+    await git('commit', '-m', 'Fix comma formatting to millions')
+
+    const nonGit = new FakeTranscript('12121212-0000-4000-8000-000000000010', '/work/non-git-app')
+    nonGit.ask('Add dark mode')
+    nonGit.write('/work/non-git-app/src/theme.css', '.dark {}\n')
+    nonGit.say('Added dark mode styling.')
+    nonGit.save(root)
+
+    const gitSession = new FakeTranscript('12121212-0000-4000-8000-000000000011', repo, new Date().toISOString())
+    gitSession.ask('Implement the Plans page and commit it')
+    gitSession.write(join(repo, 'src', 'app.ts'), 'export const v = 1\n')
+    gitSession.bash('git commit -m "Add unified Plans main page"', `[main ${firstSha.slice(0, 7)}] Add unified Plans main page`)
+    gitSession.say('Done.')
+    gitSession.save(root)
+
+    await engine.scan()
+    const nonGitProj = store.projects().find((p) => p.id === '/work/non-git-app')!
+    const fallback = await projectNews(store, nonGitProj)
+    expect(fallback.mode).toBe('sessions')
+    expect(fallback.isGitRepo).toBe(false)
+    expect(fallback.changes.length).toBeGreaterThan(0)
+
+    const gitProj = store.projects().find((p) => p.id === repo)!
+    const localOnly = await projectNews(store, gitProj)
+    expect(localOnly.mode).toBe('git')
+    expect(localOnly.prs).toEqual([])
+    expect(localOnly.commits).toHaveLength(2)
+    expect(localOnly.commits[0]!.subject).toBe('Fix comma formatting to millions')
+    expect(localOnly.commits[1]!.subject).toBe('Add unified Plans main page')
+    expect(localOnly.commits[1]!.sessionId).toBe('12121212-0000-4000-8000-000000000011')
+    expect(Boolean(localOnly.commits[1]!.entryId)).toBe(true)
+
+    const fakePrs = [
+      {
+        number: 4,
+        title: 'Unified Plans, PR sync & hourly usage widgets',
+        body: 'Implements plans main page, theme widgets, and hourly bar charts.',
+        state: 'OPEN',
+        isDraft: false,
+        url: 'https://github.com/example/repo/pull/4',
+        author: { login: 'bhavya0911-AI' },
+        headRefName: 'feature/plans',
+        baseRefName: 'main',
+        createdAt: '2026-12-20T10:00:00Z',
+        updatedAt: '2026-12-20T12:00:00Z',
+        mergedAt: null,
+        mergeCommit: null,
+        additions: 120,
+        deletions: 15,
+        changedFiles: 4,
+        commits: [
+          {
+            oid: firstSha,
+            messageHeadline: 'Add unified Plans main page',
+            messageBody: '',
+            authoredDate: '2026-12-20T11:00:00Z',
+            authors: [{ login: 'bhavya0911-AI' }],
+          },
+        ],
+      },
+    ]
+
+    const synced = await syncProjectNews(store, gitProj, {
+      exec: async (file, args, cwd) => {
+        if (file === 'gh') return JSON.stringify(fakePrs)
+        return execAsync(file, args, cwd)
+      },
+    })
+    expect(synced.prs).toHaveLength(1)
+    expect(synced.prs[0]!.number).toBe(4)
+    expect(synced.prs[0]!.commits.map((c) => c.hash)).toEqual([firstSha])
+    expect(synced.prs[0]!.sessionId).toBe('12121212-0000-4000-8000-000000000011')
+    // Commit grouped inside PR #4 is no longer duplicated in standalone commits; second commit stays standalone.
+    expect(synced.commits.map((c) => c.subject)).toEqual(['Fix comma formatting to millions'])
+
+    // Cached PRs survive subsequent projectNews() reads without invoking gh again.
+    const cached = await projectNews(store, gitProj)
+    expect(cached.prs).toHaveLength(1)
+    expect(Boolean(cached.fetchedAt)).toBe(true)
+
+    // Failed PR sync sets prError without fabricating a fresh synced timestamp.
+    const badRepo = join(dir, 'repo-fail')
+    mkdirSync(badRepo, { recursive: true })
+    await execAsync('git', ['init'], badRepo)
+    await execAsync('git', ['config', 'user.name', 'Test User'], badRepo)
+    await execAsync('git', ['config', 'user.email', 'test@example.com'], badRepo)
+    writeFileSync(join(badRepo, 'README.md'), 'hi\n')
+    await execAsync('git', ['add', 'README.md'], badRepo)
+    await execAsync('git', ['commit', '-m', 'Initial readme'], badRepo)
+    const badHash = (await execAsync('git', ['rev-parse', '--short', 'HEAD'], badRepo)).trim()
+
+    // An unrelated session running `git log` later must not steal commit attribution.
+    const readerSession = new FakeTranscript('12121212-0000-4000-8000-000000000012', badRepo, new Date(Date.now() + 4 * 3_600_000).toISOString())
+    readerSession.ask('inspect git log')
+    readerSession.bash('git log -n 5', `${badHash} Initial readme`)
+    readerSession.say('Checked.')
+    readerSession.save(root)
+    await engine.scan()
+
+    const badProj = store.projects().find((p) => p.id === badRepo)!
+    const failSync = await syncProjectNews(store, badProj, {
+      exec: async (file, args, cwd) => {
+        if (file === 'gh') throw new Error('gh auth login required')
+        return execAsync(file, args, cwd)
+      },
+    })
+    expect(failSync.fetchedAt).toBeNull()
+    expect(Boolean(failSync.prError)).toBe(true)
+    expect(failSync.commits[0]!.sessionId).toBeNull()
   })
 })

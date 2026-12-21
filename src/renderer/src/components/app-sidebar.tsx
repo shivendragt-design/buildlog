@@ -1,5 +1,5 @@
 import { useState, type DragEvent } from 'react'
-import { ChevronRightIcon, ChartColumnIcon, ClockArrowDownIcon, GitForkIcon, LayoutListIcon, SearchIcon, SquarePenIcon, SettingsIcon } from 'lucide-react'
+import { ChevronRightIcon, ChartColumnIcon, ClockArrowDownIcon, GitForkIcon, LayoutListIcon, ListTodoIcon, SearchIcon, SquarePenIcon, SettingsIcon } from 'lucide-react'
 import { useChatState } from '@/hooks/use-chat'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -16,7 +16,7 @@ import { useReorder } from '@/hooks/use-reorder'
 import { LimitRings } from '@/components/usage/limit-rings'
 import { AppLogo } from '@/components/app-logo'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { ago, fullDate } from '@/lib/format'
+import { ago, fullDate, whole } from '@/lib/format'
 import { isLatestFirst, keepHidden } from '@/lib/reorder'
 import { cn } from '@/lib/utils'
 import type { DeleteTarget } from '@/components/delete-dialog'
@@ -31,10 +31,13 @@ interface AppSidebarProps {
   projects: ProjectSummary[] | null
   activeSession: string | null
   activeProject: string | null
+  plansActive: boolean
+  planTasksCount: number
   home: boolean
   starting: boolean
   onNew: () => void
   sync: SyncStatus | null
+  onPlans: () => void
   onHome: () => void
   onOpen: (sessionId: string) => void
   onOpenProject: (projectId: string) => void
@@ -53,7 +56,7 @@ const SHOWN = 3
 const RECENT = 7 * 24 * 60 * 60 * 1000
 const AGENT_TAB = '-mb-px min-w-0 flex-auto rounded-none border-b-2 border-transparent px-1.5 text-sidebar-foreground/75 hover:bg-transparent hover:text-foreground aria-pressed:border-foreground aria-pressed:bg-transparent aria-pressed:font-semibold aria-pressed:text-foreground'
 
-export function AppSidebar({ shown, apps, app, pick, projects, activeSession, activeProject, home, starting, onNew, sync, onHome, onOpen, onOpenProject, onArrange, onRename, onDelete, onSearch, onSettings, usage, onUsage }: AppSidebarProps) {
+export function AppSidebar({ shown, apps, app, pick, projects, activeSession, activeProject, plansActive, planTasksCount, home, starting, onNew, sync, onPlans, onHome, onOpen, onOpenProject, onArrange, onRename, onDelete, onSearch, onSettings, usage, onUsage }: AppSidebarProps) {
   const ids = shown?.map((p) => p.id) ?? []
   // Moving what is shown keeps the hidden ones where they were.
   const order = useReorder(ids, (next) => onArrange(null, keepHidden(projects?.map((p) => p.id) ?? [], next)))
@@ -84,6 +87,14 @@ export function AppSidebar({ shown, apps, app, pick, projects, activeSession, ac
               <SearchIcon />
               <span>Search</span>
               <Kbd className="ml-auto bg-transparent">{mod}K</Kbd>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton isActive={plansActive} aria-current={plansActive ? 'page' : undefined} onClick={then(onPlans)}>
+              <ListTodoIcon />
+              <span>Plans</span>
+              {planTasksCount > 0 && <span className="ml-auto text-xs text-subtle tabular-nums">{whole(planTasksCount)}</span>}
+              {planTasksCount === 0 && <Kbd className="ml-auto bg-transparent">{mod}L</Kbd>}
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
@@ -196,7 +207,7 @@ function ProjectItem({ project, activeSession, active, startOpen, onDragStart, o
       <div className="group/row relative" onContextMenu={(e) => { e.preventDefault(); setMenu(true) }}>
         <SidebarMenuButton size="sm" draggable onDragStart={onDragStart} title={project.path} isActive={active} aria-current={active ? 'page' : undefined} className="pl-7 text-sm" onClick={onOpenProject}>
           <span dir="auto" className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
-          <span className={cn('ml-auto shrink-0 text-xs text-subtle tabular-nums group-hover/row:invisible', menu && 'invisible')}>{project.sessions.length.toLocaleString()}</span>
+          <span className={cn('ml-auto shrink-0 text-xs text-subtle tabular-nums group-hover/row:invisible', menu && 'invisible')}>{whole(project.sessions.length)}</span>
         </SidebarMenuButton>
         <CollapsibleTrigger aria-label={`${open ? 'Hide' : 'Show'} the sessions in ${project.name}`} className="group/project absolute top-0.5 left-0.5 flex size-6 items-center justify-center rounded-md text-subtle outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring">
           <ChevronRightIcon className="size-3.5 transition-transform duration-150 ease-out group-data-panel-open/project:rotate-90" />
@@ -269,7 +280,7 @@ function SyncDot({ sync }: { sync: SyncStatus | null }) {
   if (!sync) return null
   const busy = sync.phase !== 'idle'
   const found = sync.roots.some((r) => r.exists)
-  const text = sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Claude Code data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
+  const text = sync.progress && sync.progress.total > 1 ? `Reading session ${Math.min(sync.progress.done + 1, sync.progress.total)} of ${sync.progress.total}` : busy ? 'Syncing' : !found ? 'Session data not found' : sync.mode === 'watching' ? 'Watching for changes' : `Last checked ${sync.lastScanAt ? ago(sync.lastScanAt) : 'never'}`
   return (
     <span role="status" title={text} className="flex size-4 shrink-0 items-center justify-center">
       {busy ? <Spinner className="size-3 text-subtle" /> : <span aria-hidden className={cn('size-1.5 rounded-full', found ? 'bg-tone-ship' : 'bg-tone-fix')} />}

@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { SyncBadge } from '@/components/sync-badge'
 import { TitleBar } from '@/components/title-bar'
-import { ago, count, date, dayKey, fullDate } from '@/lib/format'
+import { ago, count, date, dayKey, fullDate, whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { ProjectSummary, SessionSummary, SyncStatus } from '@shared/types'
 
@@ -70,11 +70,11 @@ export function Home({ filter, projects, error, sync, syncing, onSync, onOpen, o
             <Empty className="min-h-[60vh]">
               <EmptyHeader>
                 <EmptyMedia variant="icon"><FolderSearchIcon /></EmptyMedia>
-                <EmptyTitle>{sync?.roots.some((r) => r.exists) ? 'No sessions yet' : 'Claude Code data not found'}</EmptyTitle>
+                <EmptyTitle>{sync?.roots.some((r) => r.exists) ? 'No sessions yet' : 'Session data not found'}</EmptyTitle>
                 <EmptyDescription>
                   {sync?.roots.some((r) => r.exists)
-                    ? 'Start a Claude Code session in any project. It will show up here within a few seconds.'
-                    : `Buildlog looked in ${sync?.roots.map((r) => r.path).join(' and ') || '~/.claude'}. If Claude Code keeps its data somewhere else, choose that folder.`}
+                    ? 'Start a session in any project. It will show up here within a few seconds.'
+                    : 'Choose a data folder or add a provider in Settings.'}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -132,8 +132,8 @@ export function SessionRow({ session, onOpen, project = true }: { session: Sessi
           </span>
           <span dir="auto" className="truncate text-muted-foreground">{session.lastActivity ?? 'No activity recorded'}</span>
         </span>
-        <span className="hidden text-right text-muted-foreground tabular-nums md:block">{session.promptCount.toLocaleString()}</span>
-        <span className="hidden text-right text-muted-foreground tabular-nums xl:block">{session.fileCount ? session.fileCount.toLocaleString() : <span className="text-subtle">0</span>}</span>
+        <span className="hidden text-right text-muted-foreground tabular-nums md:block">{whole(session.promptCount)}</span>
+        <span className="hidden text-right text-muted-foreground tabular-nums xl:block">{session.fileCount ? whole(session.fileCount) : <span className="text-subtle">0</span>}</span>
         <span className="hidden truncate pl-4 text-muted-foreground xl:block" title={fullDate(session.startedAt)}>{date(session.startedAt)}</span>
         <span className="truncate text-right text-muted-foreground xl:text-left" title={fullDate(session.updatedAt)}>{ago(session.updatedAt)}</span>
         <span className="hidden xl:block"><SyncBadge session={session} /></span>

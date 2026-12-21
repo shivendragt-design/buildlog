@@ -10,9 +10,9 @@ import { planPicks } from '@shared/plan'
 import { AppLogo } from '@/components/app-logo'
 import { useProvider } from '@/hooks/use-provider'
 import { setPref } from '@/lib/prefs'
-import { AGENTS, AGENT_NAMES, type AgentId } from '@shared/chat'
+import { AGENT_NAMES, type AgentId } from '@shared/chat'
 import type { ChatImage, ChatModel, ChatOptions } from '@shared/chat'
-import { NO_PROJECT, type ClaudeStatus, type ProjectSummary } from '@shared/types'
+import { NO_PROJECT, type ClaudeStatus, type ProjectSummary, type Settings } from '@shared/types'
 
 const api = window.buildlog
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
@@ -20,34 +20,52 @@ const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) 
 interface NewSessionProps {
   projects: ProjectSummary[]
   projectId: string | null
+  initialFolder?: string | null
+  initialDraft?: string
   claude: ClaudeStatus | null
   options: ChatOptions
   models: ChatModel[]
+  settings: Settings
   onOptions: (options: ChatOptions) => void
   onCheckClaude: () => void
   onStarted: (sessionId: string) => void
 }
 
-export function NewSession({ projects, projectId, claude, options, models, onOptions, onCheckClaude, onStarted }: NewSessionProps) {
+export function NewSession({ projects, projectId, initialFolder, initialDraft, claude, options, models, settings, onOptions, onCheckClaude, onStarted }: NewSessionProps) {
   const real = projects.filter((p) => p.id !== NO_PROJECT)
-  const [agent, setAgent] = useState<AgentId>('claude')
+  const enabled = settings.enabledProviders!
+  const [pickedAgent, setAgent] = useState<AgentId>(enabled[0]!)
+  const agent = enabled.includes(pickedAgent) ? pickedAgent : enabled[0]!
   const [starting, setStarting] = useState(false)
-  const provider = useProvider(agent)
+  const provider = useProvider(agent, undefined, settings.providerOptions?.[agent], settings.providerModelsCache?.[agent])
   const isClaude = agent === 'claude'
   const name = AGENT_NAMES[agent]
-  const selected = isClaude ? options : { ...options, model: provider.model }
-  const [draft, setDraft] = useState('')
-  const [folder, setFolder] = useState(() => real.find((p) => p.id === projectId)?.path ?? real[0]?.path ?? null)
+  const selected = isClaude ? options : provider.options
+  const [draft, setDraft] = useState(initialDraft ?? '')
+  const [folder, setFolder] = useState(() => initialFolder ?? real.find((p) => p.id === projectId)?.path ?? (projectId ? null : real[0]?.path ?? null))
   const [plan, setPlan] = useState<string[]>([])
   const project = real.find((p) => p.path === folder)
+
+  useEffect(() => {
+    if (initialFolder) setFolder(initialFolder)
+  }, [initialFolder])
+
+  useEffect(() => {
+    if (initialDraft !== undefined) setDraft(initialDraft)
+  }, [initialDraft])
 
   useEffect(() => {
     let stopped = false
     setPlan([])
     if (!project) return
-    api.getPlan(project.id).then((doc) => !stopped && setPlan(doc ? planPicks(doc).filter((p) => p.kind === 'item' && p.depth === 0).map((p) => p.title).slice(0, 6) : []), () => {})
+    const load = () => void api.getPlan(project.id).then((doc) => !stopped && setPlan(doc ? planPicks(doc).filter((p) => p.kind === 'item' && p.depth === 0).map((p) => p.title).slice(0, 6) : []), () => {})
+    load()
+    const off = api.onPlanChanged((e) => {
+      if (e.projectId === project.id) load()
+    })
     return () => {
       stopped = true
+      off()
     }
   }, [project?.id])
 
@@ -61,7 +79,7 @@ export function NewSession({ projects, projectId, claude, options, models, onOpt
     setStarting(true)
     try {
       const id = await api.startChat(folder, text, images, selected, agent)
-      if (!isClaude) setPref('model-' + id, selected.model)
+      if (!isClaude) setPref('opts-' + id, JSON.stringify(selected))
       onStarted(id)
     } catch (e) {
       setStarting(false)
@@ -91,19 +109,29 @@ export function NewSession({ projects, projectId, claude, options, models, onOpt
             </DropdownMenu>
           </h2>
           <div role="group" aria-label="Provider" className="mb-3 flex flex-wrap gap-1">
-            {AGENTS.map((id) => <Button key={id} disabled={starting} size="sm" variant={agent === id ? 'secondary' : 'ghost'} aria-pressed={agent === id} onClick={() => setAgent(id)}><AppLogo app={id} />{AGENT_NAMES[id]}</Button>)}
+            {enabled.map((id) => <Button key={id} disabled={starting} size="sm" variant={agent === id ? 'secondary' : 'ghost'} aria-pressed={agent === id} onClick={() => setAgent(id)}><AppLogo app={id} />{AGENT_NAMES[id]}</Button>)}
           </div>
           {starting || provider.loading ? (
             <p role="status" className="text-sm text-muted-foreground">{starting ? 'Starting ' + name + '…' : 'Connecting to ' + name + '…'}</p>
           ) : provider.error ? (
-            <div className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm"><span>{provider.error}</span><Button variant="outline" size="sm" onClick={provider.retry}>Check again</Button></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+              <span className="min-w-56 flex-1">{provider.error}</span>
+              <div className="flex items-center gap-2">
+                {provider.signedOut && (
+                  <Button size="sm" disabled={provider.connecting} onClick={() => void provider.connect()}>
+                    {provider.connecting ? 'Signing in…' : `Sign in to ${name}`}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" disabled={provider.connecting} onClick={provider.retry}>Check again</Button>
+              </div>
+            </div>
           ) : isClaude && claude && claude.state !== 'ready' ? (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-3 py-2.5">
               <div className="min-w-56 flex-1"><p className="text-sm font-medium">Claude Code is not ready</p><p className="text-sm text-muted-foreground">{claude.message}</p></div>
               <Button variant="outline" size="sm" onClick={onCheckClaude}>Check again</Button>
             </div>
           ) : (
-            <Composer key={agent} claude={isClaude} rows={3} options={selected} models={isClaude ? models : provider.models} onOptions={(next) => { if (!isClaude) return provider.select(next.model); onOptions(next); void api.setChatOptions(null, next) }} running={false} draft={draft} onDraft={setDraft} onStop={() => {}} onSend={(text, images) => void start(text, images)}
+            <Composer key={agent} agent={agent} claude={isClaude} rows={3} options={selected} models={isClaude ? models : provider.models} onOptions={(next) => { if (!isClaude) return provider.selectOptions(next); onOptions(next); void api.setChatOptions(null, next) }} running={false} draft={draft} onDraft={setDraft} onStop={() => {}} onSend={(text, images) => void start(text, images)}
               placeholder="Describe what you want to build or fix" note={folder ? <>{name} can change files in {folder}. {agent === 'chatgpt' ? 'Uses your Codex login.' : 'Uses your ' + name + ' account.'}</> : 'Choose a project folder.'} />
           )}
           {plan.length > 0 && (

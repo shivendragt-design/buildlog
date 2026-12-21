@@ -9,16 +9,45 @@ export const AGENT_NAMES: Record<AgentId, string> = { claude: 'Claude', antigrav
 export const CHAT_MODES = ['ask', 'edits', 'plan', 'auto'] as const
 export type ChatMode = (typeof CHAT_MODES)[number]
 
-export interface ChatModel {
-  /** What the agent is given, such as "opus". */
+export interface ChatEffortOption {
   id: string
   name: string
   description: string
 }
 
+export interface ChatModel {
+  /** What the agent is given, such as "opus". */
+  id: string
+  name: string
+  description: string
+  efforts?: ChatEffortOption[]
+  defaultEffort?: string
+  isDefault?: boolean
+}
+
 export interface ChatOptions {
   mode: ChatMode
   model: string
+  effort?: string
+}
+
+export const PROVIDER_MODES: Record<AgentId, [ChatMode, string, string][]> = {
+  claude: [
+    ['ask', 'Ask first', 'Claude asks before it edits files or runs commands'],
+    ['edits', 'Accept edits', 'Edits files, and asks before running commands'],
+    ['plan', 'Plan', 'Reads and suggests a plan. Changes nothing'],
+    ['auto', 'Auto', 'Works on its own, and stops for risky steps'],
+  ],
+  antigravity: [
+    ['ask', 'Sandbox', 'Runs with terminal restrictions enabled'],
+    ['edits', 'Accept edits', 'Edits files without asking on each write'],
+    ['plan', 'Plan', 'Explores and plans without making edits'],
+    ['auto', 'Auto', 'Works autonomously within the project folder'],
+  ],
+  chatgpt: [
+    ['ask', 'Read-only', 'Inspects files and answers without writing changes'],
+    ['auto', 'Workspace write', 'Can edit files and run commands inside the project workspace'],
+  ],
 }
 
 export const DEFAULT_CHAT: ChatOptions = { mode: 'auto', model: 'opus' }
@@ -89,6 +118,8 @@ export interface ChatTurn {
 }
 
 export interface ChatSnapshot {
+  /** Reasoning choices negotiated for this ACP session only. */
+  reasoning?: Pick<ChatModel, 'efforts' | 'defaultEffort'>
   sessionId: string
   projectId: string
   agent: AgentId

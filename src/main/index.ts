@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { baseTheme, isPanelTheme, STORY_DOCS, THEMES, type AiEvent, type ProjectSummary, type SessionSummary, type Settings, type StoryDocKind, type StoryExport, type StoryOptions, type SyncStatus, type Theme } from '@shared/types'
@@ -7,24 +8,25 @@ import { AiJobs } from './ai/jobs'
 import { claudeConnection, cleanEnv } from './ai/claude-cli'
 import { AntigravityAgent } from './chat/antigravity'
 import { CodexAgent } from './chat/codex'
-import { providerModels, validModel } from './chat/providers'
+import { connectProvider, providerModels, providerStatus, validEffort, validModel } from './chat/providers'
 import { CHAT_FLAGS, ClaudeAgent } from './chat/claude'
 import { ChatManager, type ChatPlace } from './chat/manager'
 import { withChats } from './chat/pending'
 import { sessionCwd } from './chat/where'
 import { CHAT_MODES, IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type ChatAnswer, type ChatImage, type ChatOptions } from '@shared/chat'
 import { LimitReader } from './limits'
+import { AGENTS } from '@shared/chat'
 import { mergeLimits, type ProviderLimits } from '@shared/usage'
 import { t3Summary } from './t3-usage'
 import { projectTimeline } from './project-timeline'
-import { whatsNew } from './whats-new'
+import { projectNews, syncProjectNews } from './project-news'
 import { PROJECTS, Store } from './db'
 import { exportName, toJson, toMarkdown } from './export'
 import { storyFileName, storyJson, storyMarkdown } from './story/export'
 import { StoryJobs } from './story/pipeline'
 import { findLiveSessions, findOpenSessions, findRoots } from './sync/discover'
 import type { WorkerRequest } from './sync/worker'
-import { chooseFile, chooseFolder, dataDir, handle, onQuit, openWindow, reveal, send, setLook, startSync, type Look } from './shell'
+import { chooseFile, chooseFolder, dataDir, handle, onQuit, onRefreshLimits, openWindow, reveal, send, setLook, showLimits, startSync, type Look } from './shell'
 
 let store: Store
 let post: (message: WorkerRequest) => void = () => {}
@@ -84,14 +86,19 @@ function session(id: unknown): SessionSummary {
   return found
 }
 
+function visibleProject(p: ProjectSummary, enabled = store.settings().enabledProviders): ProjectSummary {
+  return enabled ? { ...p, sessions: p.sessions.filter(s => enabled.includes(s.agent)) } : p
+}
+
 function project(id: unknown): ProjectSummary {
   const found = chats.starting().length ? allProjects().find((p) => p.id === id) : store.projects(liveSessions(), undefined, String(id))[0]
   if (!found) throw new Error('That project is not in Buildlog any more.')
-  return found
+  return visibleProject(found)
 }
 /** For stories, which also look at what other projects did here. */
 function withAll(id: unknown): [ProjectSummary, ProjectSummary[]] {
-  const all = allProjects()
+  const enabled = store.settings().enabledProviders ?? []
+  const all = allProjects().map(p => visibleProject(p, enabled))
   const found = all.find((p) => p.id === id)
   if (!found) throw new Error('That project is not in Buildlog any more.')
   return [found, all]
@@ -108,10 +115,11 @@ const storyOptions = (options: StoryOptions): StoryOptions => ({
 })
 
 const PLAN_LIMIT = 8_000_000
-function savePlan(id: unknown, doc: PlanDoc): void {
+function savePlan(id: unknown, doc: PlanDoc, expected?: PlanDoc | null): void {
   if (typeof id !== 'string' || !id || doc?.type !== 'doc' || !Array.isArray(doc.content)) throw new Error('That is not a plan.')
   if (JSON.stringify(doc).length > PLAN_LIMIT) throw new Error('This plan is too long to save. Remove some of it.')
-  store.savePlan(id, doc)
+  const updatedAt = store.savePlan(id, doc, expected)
+  send('plan-changed', { projectId: id, doc, updatedAt })
 }
 
 /** Asks where to save, then writes. Tests point BUILDLOG_EXPORT_DIR at a folder instead. */
@@ -145,8 +153,10 @@ function registerIpc(): void {
     send('changed', [])
   })
   handle('delete-project', (id) => {
-    store.deleteProject(project(id).id)
+    const target = project(id).id
+    store.deleteProject(target)
     send('changed', [])
+    send('plan-changed', { projectId: target, removed: true })
   })
   handle('restore-deleted', async () => {
     store.restoreDeleted()
@@ -166,7 +176,7 @@ function registerIpc(): void {
   handle('usage', () => store.usage())
   handle('plan-limits', () => store.limits())
   handle('provider-limits', () => {
-    limits.refresh()
+    limits.refresh(false, store.settings().enabledProviders ?? [])
     return store.providerLimits()
   })
   handle('search', (query) => store.search(String(query)))
@@ -188,11 +198,17 @@ function registerIpc(): void {
   })
   handle('update-settings', (patch: Partial<Settings>) => {
     const clean: Partial<Settings> = {}
+    if (Array.isArray(patch.enabledProviders)) clean.enabledProviders = AGENTS.filter(id => patch.enabledProviders!.includes(id))
     if (patch.theme && THEMES.includes(patch.theme)) clean.theme = patch.theme
+    if (patch.startPage === 'plans' || patch.startPage === 'sessions') clean.startPage = patch.startPage
     if (typeof patch.summary === 'boolean') clean.summary = patch.summary
     if (typeof patch.autoSync === 'boolean') clean.autoSync = patch.autoSync
     if (Array.isArray(patch.extraRoots)) clean.extraRoots = patch.extraRoots.filter((r) => typeof r === 'string')
     const next = store.saveSettings(clean)
+    if (clean.enabledProviders) {
+      updateMenuLimits()
+      limits.refresh(true, clean.enabledProviders)
+    }
     if (clean.theme) setLook(look(clean.theme))
     if (clean.autoSync !== undefined || clean.extraRoots) post({ type: 'configure', options: { autoSync: next.autoSync, extraRoots: next.extraRoots } })
     return next
@@ -226,16 +242,31 @@ function registerIpc(): void {
   })
 
   handle('chats', () => chats.list())
-  handle('provider-models', (agent) => providerModels(agent))
+  handle('provider-status', (agent) => providerStatus(agent))
+  handle('connect-provider', async (agent) => {
+    const status = await connectProvider(agent)
+    if (status.state === 'ready') limits.refresh(true, store.settings().enabledProviders ?? [])
+    return status
+  })
+  handle('provider-models', async (agent) => {
+    const models = await providerModels(agent)
+    const current = store.settings().providerModelsCache ?? {}
+    store.saveSettings({ providerModelsCache: { ...current, [agent]: models } })
+    return models
+  })
   handle('start-chat', async (path, prompt, images, options, agent = 'claude') => {
     if (agent !== 'claude' && agent !== 'chatgpt' && agent !== 'antigravity') throw new Error('Unknown provider')
     const folder = typeof path === 'string' ? resolve(path) : ''
-    const known = allProjects().some((p) => p.path === folder) || chosen.has(folder)
+    const known = allProjects().some((p) => p.path === folder) || chosen.has(folder) || store.plan(folder) !== null
     if (!known) throw new Error('Choose the folder first.')
     if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`The folder ${folder} is not there any more.`)
     const text = chatText(prompt)
     const attachments = chatImages(images)
     const clean = chatOptions(options)
+    if (agent !== 'claude') {
+      const prev = store.settings().providerOptions ?? {}
+      store.saveSettings({ providerOptions: { ...prev, [agent]: clean } })
+    }
     const native = agent === 'antigravity' ? await antigravity.prepare(folder) : undefined
     const id = chats.create({ cwd: folder, projectId: folder }, text, attachments, clean, agent, native)
     send('changed', [id])
@@ -251,8 +282,16 @@ function registerIpc(): void {
   handle('stop-chat', (id) => chats.stop(String(id)))
   handle('chat-options', (id, options) => {
     const clean = chatOptions(options)
-    if (typeof id !== 'string' || session(id).agent === 'claude') store.saveSettings({ chat: clean })
-    if (typeof id === 'string') chats.setOptions(id, clean)
+    if (typeof id !== 'string') store.saveSettings({ chat: clean })
+    else {
+      const agent = session(id).agent
+      if (agent === 'claude') store.saveSettings({ chat: clean })
+      else {
+        const prev = store.settings().providerOptions ?? {}
+        store.saveSettings({ providerOptions: { ...prev, [agent]: clean } })
+      }
+      chats.setOptions(id, clean)
+    }
   })
   handle('chat-elsewhere', (id) => elsewhere(String(id)))
   handle('choose-folder', async () => {
@@ -264,9 +303,43 @@ function registerIpc(): void {
 
   handle('project-timeline', (id) => projectTimeline(store, project(id)))
   handle('search-project', (id, query) => store.searchProject(String(id), String(query)))
-  handle('whats-new', (id) => whatsNew(store, project(id)))
+  handle('whats-new', (id, limit?: number) => projectNews(store, project(id), undefined, typeof limit === 'number' ? limit : undefined))
+  handle('sync-whats-new', (id, limit?: number) => syncProjectNews(store, project(id), undefined, typeof limit === 'number' ? limit : undefined))
   handle('plan', (id) => store.plan(String(id)))
+  handle('plans', () => store.plans())
   handle('save-plan', savePlan)
+  handle('create-draft-plan', (name) => {
+    const created = store.createDraftPlan('draft:' + randomUUID(), String(name ?? ''))
+    send('plan-changed', { projectId: created.projectId, doc: created.doc, updatedAt: created.updatedAt })
+    return created
+  })
+  handle('rename-plan-project', (id, name) => {
+    const clean = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+    if (!clean) throw new Error('Type a name first.')
+    const target = String(id)
+    store.rename('project', target, clean)
+    const doc = store.plan(target)
+    if (doc) send('plan-changed', { projectId: target, doc, updatedAt: Date.now() })
+    send('changed', [])
+  })
+  handle('delete-draft-plan', (id) => {
+    const target = String(id)
+    if (!target.startsWith('draft:')) throw new Error('Only unmapped draft plans can be deleted here.')
+    store.deleteDraftPlan(target)
+    send('plan-changed', { projectId: target, removed: true })
+  })
+  handle('map-plan-project', (draftId, folderPath) => {
+    const folder = typeof folderPath === 'string' ? resolve(folderPath) : ''
+    if (!folder || !existsSync(folder) || !statSync(folder).isDirectory()) throw new Error('Choose an existing project folder.')
+    const allowed = allProjects().some((p) => p.path === folder) || chosen.has(folder)
+    if (!allowed) throw new Error('Choose the folder using the folder picker first.')
+    chosen.add(folder)
+    const mapped = store.mapPlanProject(String(draftId), folder)
+    send('plan-changed', { projectId: String(draftId), removed: true })
+    send('plan-changed', { projectId: mapped.projectId, doc: mapped.doc, updatedAt: mapped.updatedAt })
+    send('changed', [])
+    return mapped
+  })
   handle('story-setup', (id) => stories.setup(...withAll(id)))
   handle('story-estimate', (id, options) => {
     const clean = storyOptions(options)
@@ -295,6 +368,7 @@ function registerIpc(): void {
 const chatOptions = (options: any): ChatOptions => ({
   mode: CHAT_MODES.includes(options?.mode) ? options.mode : 'auto',
   model: validModel(options?.model) ? options.model : 'opus',
+  ...(validEffort(options?.effort) && { effort: options.effort }),
 })
 function chatText(text: unknown): string {
   const clean = String(text ?? '').trim()
@@ -358,10 +432,29 @@ const look = (theme: Theme): Look => ({
   lights: isPanelTheme(theme) ? { x: 26, y: 28 } : { x: 16, y: 18 }, prefs: store.prefs(),
 })
 
+function updateMenuLimits() {
+  const limits = store.providerLimits()
+  showLimits(Object.fromEntries((store.settings().enabledProviders ?? []).map(id => [id, limits[id] ?? null])))
+}
+
 function learnLimits(next: ProviderLimits): void {
   store.saveProviderLimits(next)
   send('provider-limits', next)
   if (next.claude) send('plan-limits', next.claude)
+  updateMenuLimits()
+}
+
+/** The menu bar shows the limits while the window is closed too, so they are asked for every few minutes. */
+const LIMITS_EVERY = 5 * 60_000
+function keepLimitsFresh(alive: () => boolean): void {
+  updateMenuLimits()
+  onRefreshLimits(() => limits.refresh(true, store.settings().enabledProviders ?? []))
+  const tick = () => {
+    if (!alive()) return
+    limits.refresh(false, store.settings().enabledProviders ?? [])
+    setTimeout(tick, LIMITS_EVERY)
+  }
+  tick()
 }
 
 async function start(): Promise<void> {
@@ -393,6 +486,7 @@ async function start(): Promise<void> {
     store.close()
   })
   openWindow(look(store.settings().theme))
+  keepLimitsFresh(() => open)
   startWorker()
   // Ask Claude Code itself where it keeps its data, in case CLAUDE_CONFIG_DIR is only set in the shell.
   const { configDir } = await claudeConnection()

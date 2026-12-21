@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toast'
-import { count } from '@/lib/format'
+import { count, whole } from '@/lib/format'
 import { planPicks, planRequest, type PlanNode } from '@shared/plan'
 import { redactWithCount } from '@shared/redact'
 
@@ -44,7 +44,7 @@ export function PlanCopy({ project, doc, onClose }: { project: string; doc: Plan
         <div className="min-w-0">
           <label className="flex items-center gap-3 border-b px-2 pb-2 text-sm text-muted-foreground">
             <Checkbox checked={picked.size === picks.length} indeterminate={picked.size > 0 && picked.size < picks.length} onCheckedChange={(on) => setPicked(new Set(on ? picks.map((p) => p.id) : []))} />
-            <span className="tabular-nums">{picked.size} of {picks.length} picked</span>
+            <span className="tabular-nums">{whole(picked.size)} of {whole(picks.length)} picked</span>
           </label>
           <div className="scroll-area -mr-2 max-h-[min(22rem,50vh)] pt-1 pr-2">
             {picks.map((pick, i) => (

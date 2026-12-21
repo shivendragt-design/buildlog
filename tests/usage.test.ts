@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Store } from '../src/main/db'
 import { SyncEngine } from '../src/main/sync/engine'
-import { percent, tokenCount } from '../src/renderer/src/lib/format'
+import { count, percent, tokenCount, whole } from '../src/renderer/src/lib/format'
 import { priceReply } from '../src/main/pricing'
-import { estimatedCost, axisStep, lastDays, perDay, perSession, providerDays } from '../src/renderer/src/lib/usage'
+import { estimatedCost, axisStep, formatModelName, lastDays, lastHours, perDay, perHour, perSession, providerDays, providerHours } from '../src/renderer/src/lib/usage'
 import { readLimits, windowFor } from '../src/shared/usage'
 import { append, FakeTranscript, tempDir } from './transcript'
 
@@ -157,9 +157,33 @@ describe('the Usage page', () => {
     expect(perSession([row('a', 1, 10), row('b', 2, 30), row('a', 3, 10)]).map((s) => [s.sessionId, s.requests, s.tokens.read])).toEqual([['a', 2, 20], ['b', 1, 30]])
   })
 
+  it('omits unused providers from usage legends', () => {
+    expect(providerDays([row('codex', 1, 10)], [1], id => id).map(s => s.id)).toEqual(['chatgpt'])
+    expect(providerDays([], [1], id => id)).toEqual([])
+  })
+
   it('separates daily provider totals and treats Codex as ChatGPT', () => {
     const rows = [row('codex', 1, 10), row('chatgpt', 1, 20), row('antigravity', 2, 5), row('claude', 1, 4)]
     expect(providerDays(rows, [1, 2], (id) => id).map((s) => s.values)).toEqual([[9, 0], [0, 10], [40, 0]])
+  })
+
+  it('splits a single calendar day into 24 hourly provider buckets', () => {
+    const dayStart = new Date(2026, 2, 30, 0, 0, 0, 0).getTime()
+    const hours = lastHours(dayStart)
+    expect(hours).toHaveLength(24)
+    expect(new Date(hours[0]!).getHours()).toBe(0)
+    expect(new Date(hours[23]!).getHours()).toBe(23)
+    const h5 = hours[5]! + 15 * 60_000
+    const h23 = hours[23]! + 59 * 60_000
+    const nextDay = hours[23]! + 60 * 60_000
+    const rows = [row('claude', h5, 10), row('chatgpt', h23, 20), row('claude', nextDay, 999)]
+    const byHour = perHour(rows, hours)
+    expect(byHour[5]!.tokens.read).toBe(10)
+    expect(byHour[23]!.tokens.read).toBe(20)
+    expect(byHour.reduce((s, h) => s + h.requests, 0)).toBe(2)
+    const series = providerHours(rows, hours, (id) => id)
+    expect(series.find((s) => s.id === 'claude')!.values[5]).toBe(15)
+    expect(series.find((s) => s.id === 'chatgpt')!.values[23]).toBe(25)
   })
 
   it('uses the last thread activity by default and can order by price with unknowns last', () => {
@@ -169,8 +193,10 @@ describe('the Usage page', () => {
     expect(perSession(rows, activity, 'cost').map((s) => s.sessionId)).toEqual(['2', '1', 'unknown'])
   })
 
-  it('writes numbers the short way', () => {
+  it('writes numbers the short way and formats large totals with million-style commas', () => {
     expect([0, 950, 9_800, 182_400, 999_499, 999_600, 1_234_567, 12_400_000].map(tokenCount)).toEqual(['0', '950', '9.8k', '182k', '999k', '1M', '1.2M', '12M'])
+    expect(whole(3_474_615)).toBe('3,474,615')
+    expect(count(1_234_567, 'token')).toBe('1,234,567 tokens')
     expect([0, 0.001, 0.5, 0.999, 1].map(percent)).toEqual(['0%', '1%', '50%', '99%', '100%'])
     for (const most of [0, 900, 41_000, 3_200_000]) expect(axisStep(most) * 2).toBeGreaterThanOrEqual(most)
   })
@@ -189,8 +215,13 @@ describe('session price estimates', () => {
     await engine.scan()
     const [row] = store.usage()
     expect(row!.tokens.pricedTokens).toBe(344)
+    expect(row!.models).toEqual(['claude-sonnet-4-6', 'claude-opus-5-5'])
     expect(row!.tokens.costUsd).toBeCloseTo((2 * 3 + 60 * 6 + 40 * 3.75 + 200 * 0.3 + 30 * 15 + 2 * 4 + 10 * 20) / 1e6, 10)
     expect(estimatedCost(row!.tokens)).toBe('<$0.01')
+    expect(formatModelName('claude-sonnet-4-6')).toBe('Sonnet 4.6')
+    expect(formatModelName('gpt-6.3-astra')).toBe('GPT-6.3-Astra')
+    expect(formatModelName('gemini-4-hydrogen')).toBe('Gemini 4 Hydrogen')
+    expect(perSession([row!])[0]!.models).toEqual(['claude-sonnet-4-6', 'claude-opus-5-5'])
   })
 
   it('marks the known subtotal when another request uses an unknown model', async () => {

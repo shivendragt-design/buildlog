@@ -4,16 +4,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 import { toast } from '@/components/ui/toast'
 import { Hint } from '@/components/hint'
-import { IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, type ChatImage, type ChatMode, type ChatModel, type ChatOptions } from '@shared/chat'
+import { IMAGE_COUNT, IMAGE_LIMIT, IMAGE_TYPES, PROVIDER_MODES, type AgentId, type ChatImage, type ChatMode, type ChatModel, type ChatOptions } from '@shared/chat'
 
-export const MODES: [ChatMode, string, string][] = [
-  ['ask', 'Ask first', 'Claude asks before it edits files or runs commands'],
-  ['edits', 'Accept edits', 'Edits files, and asks before running commands'],
-  ['plan', 'Plan', 'Reads and suggests a plan. Changes nothing'],
-  ['auto', 'Auto', 'Works on its own, and stops for risky steps'],
-]
+export const MODES = PROVIDER_MODES.claude
 
 interface ComposerProps {
+  agent?: AgentId
   claude?: boolean
   options: ChatOptions
   models: ChatModel[]
@@ -42,7 +38,7 @@ function readImage(file: File): Promise<ChatImage> {
   })
 }
 
-export function Composer({ claude = true, options, models, onOptions, running, waiting, draft, onDraft, onSend, onStop, placeholder, note, rows = 1, meter }: ComposerProps) {
+export function Composer({ agent, claude = agent ? agent === 'claude' : true, options, models, onOptions, running, waiting, draft, onDraft, onSend, onStop, placeholder, note, rows = 1, meter }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const [images, setImages] = useState<ChatImage[]>([])
@@ -63,7 +59,11 @@ export function Composer({ claude = true, options, models, onOptions, running, w
     onSend(draft.trim(), images)
     setImages([])
   }
+  const who: AgentId = agent ?? (claude ? 'claude' : 'chatgpt')
+  const modes = PROVIDER_MODES[who]
   const model = models.find((m) => m.id === options.model)
+  const efforts = model?.efforts
+  const effort = efforts?.find((e) => e.id === options.effort) ?? (model?.defaultEffort ? efforts?.find((e) => e.id === model.defaultEffort) : undefined) ?? efforts?.[0]
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); submit() }}>
@@ -95,9 +95,17 @@ export function Composer({ claude = true, options, models, onOptions, running, w
           {claude && <>
           <input ref={picker} type="file" hidden multiple accept={IMAGE_TYPES.join(',')} onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = '' }} />
           <Hint label="Attach images" side="top"><InputGroupButton size="icon-xs" aria-label="Attach images" onClick={() => picker.current?.click()}><PlusIcon /></InputGroupButton></Hint>
-          <Pick label="Mode" value={options.mode} shown={MODES.find(([id]) => id === options.mode)?.[1] ?? 'Auto'} options={MODES.map(([id, name, help]) => [id, name, help])} onChange={(mode) => onOptions({ ...options, mode: mode as ChatMode })} />
           </>}
-          <Pick label="Model" value={options.model} shown={model?.name ?? options.model} options={models.map((m) => [m.id, m.name, m.description])} onChange={(id) => onOptions({ ...options, model: id })} />
+          <Pick label="Mode" value={options.mode} shown={modes.find(([id]) => id === options.mode)?.[1] ?? modes.at(-1)![1]} options={modes.map(([id, name, help]) => [id, name, help])} onChange={(mode) => onOptions({ ...options, mode: mode as ChatMode })} />
+          <Pick label="Model" value={options.model} shown={model?.name ?? options.model} options={models.map((m) => [m.id, m.name, m.description])} onChange={(id) => {
+            const next = models.find((m) => m.id === id)
+            const nextEfforts = next?.efforts
+            const kept = options.effort && nextEfforts?.some((e) => e.id === options.effort) ? options.effort : next?.defaultEffort ?? nextEfforts?.[0]?.id
+            onOptions({ ...options, model: id, ...(kept && { effort: kept }) })
+          }} />
+          {efforts && effort && (
+            <Pick label="Reasoning" value={effort.id} shown={effort.name} options={efforts.map((e) => [e.id, e.name, e.description])} onChange={(id) => onOptions({ ...options, effort: id })} />
+          )}
           <span className="flex-1" />
           {meter}
           {running ? (

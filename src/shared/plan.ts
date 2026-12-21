@@ -74,6 +74,8 @@ const filled = (nodes: PlanNode[] = []) => nodes.filter((n) => n.type === 'horiz
 export const itemMarkdown = (item: PlanNode) => filled(item.content).map(blockMarkdown).join('\n')
 export const itemTitle = (item: PlanNode) => plainText(filled(item.content)[0] ?? { type: 'paragraph' }).replace(/\s+/g, ' ').trim()
 export const itemDetails = (item: PlanNode) => filled(item.content).slice(1).map(blockMarkdown).join('\n\n')
+/** Only the task's own note paragraphs (excludes nested sub-lists so edits do not duplicate children). */
+export const itemNote = (item: PlanNode) => filled(item.content).slice(1).filter((n) => !LISTS.includes(n.type)).map(blockMarkdown).join('\n\n')
 
 /** The items of a list that are still to do, with the path to each. */
 const openItems = (list: PlanNode, path: string) =>
@@ -145,4 +147,212 @@ export function planRequest(project: string, doc: PlanNode, picked: ReadonlySet<
     last = part
   }
   return `${out.join('\n\n')}\n`
+}
+
+/* ----------------------------------------------------- cross-project plan ops */
+
+export const EMPTY_PLAN: PlanDoc = {
+  type: 'doc',
+  content: [{ type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph' }] }] }, { type: 'paragraph' }],
+}
+
+export interface PlanTaskItem {
+  id: string
+  heading: string | null
+  within: string[]
+  title: string
+  details: string
+  depth: number
+  checked: boolean
+}
+
+// Checkbox paths shift when siblings move to Done. Never guess between duplicates.
+export function matchingTask(tasks: PlanTaskItem[], original: PlanTaskItem): PlanTaskItem | undefined {
+  const matches = tasks.filter((t) => t.title === original.title && t.details === original.details &&
+    t.checked === original.checked && t.heading === original.heading && t.depth === original.depth &&
+    JSON.stringify(t.within) === JSON.stringify(original.within))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+const cloneDoc = (doc: PlanDoc): PlanDoc => JSON.parse(JSON.stringify(doc)) as PlanDoc
+const nonEmptyNode = (n: PlanNode) => n.type === 'horizontalRule' || plainText(n).trim().length > 0
+
+/** Every checkbox item in the plan, preserving heading and nesting context. */
+export function planTasks(doc: PlanNode): PlanTaskItem[] {
+  const tasks: PlanTaskItem[] = []
+  let heading: string | null = null
+  const walkList = (list: PlanNode, path: string, depth: number, within: string[]) => {
+    (list.content ?? []).forEach((item, i) => {
+      const id = `${path}.${i}`
+      const title = itemTitle(item)
+      if (list.type === 'taskList' && title) {
+        tasks.push({ id, heading, within, title, details: itemNote(item), depth, checked: item.attrs?.checked === true })
+      }
+      const nextWithin = title ? [...within, title] : within
+      for (const { node, path: inner } of listsIn(item, id)) walkList(node, inner, depth + 1, nextWithin)
+    })
+  }
+  ;(doc.content ?? []).forEach((block, b) => {
+    if (block.type === 'heading') heading = plainText(block).trim() || null
+    else if (LISTS.includes(block.type)) walkList(block, `${b}`, 0, [])
+  })
+  return tasks
+}
+
+const makeTaskNode = (title: string, details?: string): PlanNode => ({
+  type: 'taskItem',
+  attrs: { checked: false },
+  content: [
+    { type: 'paragraph', content: title ? [{ type: 'text', text: title }] : [] },
+    ...(details?.trim() ? details.trim().split(/\n\n+/).map((p) => ({ type: 'paragraph', content: [{ type: 'text', text: p }] })) : []),
+  ],
+})
+
+/** Toggles a checkbox item in `PlanDoc`. Top-level checked tasks move to `doc.attrs.done` like TipTap `tidy()`. */
+export function toggleTaskInDoc(doc: PlanDoc, pickId: string, now = Date.now(), doneId = `${now}-${Math.random().toString(36).slice(2, 8)}`): PlanDoc {
+  const next = cloneDoc(doc)
+  const parts = pickId.split('.').map(Number)
+  if (!parts.length || parts.some((n) => !Number.isInteger(n) || n < 0)) return next
+
+  const blocks = (next.content ??= [])
+  if (parts.length === 2) {
+    const [bIdx, itemIdx] = parts as [number, number]
+    const list = blocks[bIdx]
+    const item = list?.content?.[itemIdx]
+    if (!list || list.type !== 'taskList' || !item || !itemTitle(item)) return next
+    let heading: string | null = null
+    for (let i = 0; i < bIdx; i++) if (blocks[i]?.type === 'heading') heading = plainText(blocks[i]!).trim() || null
+    const finished: DoneItem = { id: doneId, at: now, under: heading, item: { ...item, attrs: { ...item.attrs, checked: true } } }
+    list.content!.splice(itemIdx, 1)
+    if (!list.content!.length) blocks.splice(bIdx, 1)
+    next.attrs = { ...next.attrs, done: [finished, ...(next.attrs?.done ?? [])] }
+    return next
+  }
+
+  let cursor: PlanNode | undefined = next
+  for (const idx of parts) cursor = cursor?.content?.[idx]
+  if (cursor && cursor.type === 'taskItem') cursor.attrs = { ...cursor.attrs, checked: !cursor.attrs?.checked }
+  return next
+}
+
+/** Restores a finished item back under its heading (or end of doc), matching `restoreDone`. */
+export function restoreDoneInDoc(doc: PlanDoc, doneId: string): PlanDoc {
+  const next = cloneDoc(doc)
+  const done = next.attrs?.done ?? []
+  const at = done.findIndex((d) => d.id === doneId)
+  if (at === -1) return next
+  const entry = done[at]!
+  const restored: PlanNode = { ...entry.item, attrs: { ...entry.item.attrs, checked: false } }
+  const blocks = (next.content ??= [])
+  const start = entry.under === null ? -1 : blocks.findIndex((b) => b.type === 'heading' && plainText(b).trim() === entry.under)
+  const missing = entry.under !== null && start === -1
+  const nextHead = missing ? -1 : blocks.findIndex((b, i) => i > start && b.type === 'heading')
+  const sliceEnd = nextHead === -1 ? blocks.length : nextHead
+  const sliceStart = missing ? 0 : start + 1
+  let listIdx = -1
+  for (let i = sliceEnd - 1; i >= sliceStart; i--) {
+    if (blocks[i]?.type === 'taskList') { listIdx = i; break }
+  }
+  if (listIdx !== -1) blocks[listIdx]!.content = [...(blocks[listIdx]!.content ?? []), restored]
+  else {
+    let insertAt = start >= 0 && !missing ? start + 1 : 0
+    for (let i = sliceEnd - 1; i >= sliceStart; i--) {
+      if (nonEmptyNode(blocks[i]!)) { insertAt = i + 1; break }
+    }
+    blocks.splice(insertAt, 0, { type: 'taskList', content: [restored] })
+  }
+  next.attrs = { ...next.attrs, done: done.filter((d) => d.id !== doneId) }
+  return next
+}
+
+/** Appends a new task to the matching heading's taskList (or creates/appends to the end taskList). */
+export function addTaskToDoc(doc: PlanDoc, title: string, details?: string, heading?: string | null): PlanDoc {
+  const clean = title.trim()
+  if (!clean) return doc
+  const next = cloneDoc(doc)
+  const blocks = (next.content ??= [])
+  const node = makeTaskNode(clean, details)
+  // Drop placeholder empty initial taskItem if the doc only has a single blank checkbox.
+  if (blocks.length >= 1 && blocks[0]?.type === 'taskList' && blocks[0].content?.length === 1 && !itemTitle(blocks[0].content[0]!)) {
+    blocks[0].content = [node]
+    return next
+  }
+  let from = 0
+  let to = blocks.length
+  if (heading) {
+    const start = blocks.findIndex((b) => b.type === 'heading' && plainText(b).trim() === heading)
+    if (start !== -1) {
+      from = start + 1
+      const end = blocks.findIndex((b, i) => i > start && b.type === 'heading')
+      if (end !== -1) to = end
+    }
+  }
+  for (let i = to - 1; i >= from; i--) {
+    if (blocks[i]?.type === 'taskList') {
+      blocks[i]!.content = [...(blocks[i]!.content ?? []), node]
+      return next
+    }
+  }
+  blocks.splice(to, 0, { type: 'taskList', content: [node] })
+  return next
+}
+
+/** Updates a task item's title and details while keeping untouched formatting and nested lists intact. */
+export function updateTaskInDoc(doc: PlanDoc, pickId: string, title: string, details?: string, expectedTitle?: string): PlanDoc {
+  const clean = title.trim()
+  if (!clean) return doc
+  const next = cloneDoc(doc)
+  const atPath = (path: string): PlanNode | undefined => {
+    let cur: PlanNode | undefined = next
+    for (const idx of path.split('.').map(Number)) cur = cur?.content?.[idx]
+    return cur
+  }
+  let targetId = pickId
+  let cursor = atPath(targetId)
+  if (expectedTitle && (!cursor || cursor.type !== 'taskItem' || itemTitle(cursor) !== expectedTitle)) {
+    const match = planTasks(next).find((t) => !t.checked && t.title === expectedTitle)
+    if (!match) return doc
+    targetId = match.id
+    cursor = atPath(targetId)
+  }
+  if (!cursor || !cursor.content) return doc
+  const oldTitle = itemTitle(cursor)
+  const oldNote = itemNote(cursor)
+  const cleanDetails = (details ?? '').trim()
+  if (clean === oldTitle && cleanDetails === oldNote) return doc
+
+  const nonEmpty = filled(cursor.content)
+  const titleNode = clean === oldTitle && nonEmpty[0] ? nonEmpty[0] : { type: 'paragraph', content: [{ type: 'text', text: clean }] }
+  const noteNodes: PlanNode[] = cleanDetails === oldNote
+    ? nonEmpty.slice(1).filter((n) => !LISTS.includes(n.type))
+    : cleanDetails
+      ? cleanDetails.split(/\n\n+/).map((p) => ({ type: 'paragraph', content: [{ type: 'text', text: p }] }))
+      : []
+  const nested = cursor.content.filter((n) => LISTS.includes(n.type))
+  cursor.content = [titleNode, ...noteNodes, ...nested]
+  return next
+}
+
+/** Combines an existing target project plan with a draft project plan when mapping to a folder. */
+export function mergePlanDocs(target: PlanDoc | null, draft: PlanDoc): PlanDoc {
+  if (!target) return cloneDoc(draft)
+  const out = cloneDoc(target)
+  const blocks = (out.content ??= [])
+  const draftBlocks = (draft.content ?? []).filter((b) => {
+    if (b.type === 'taskList') return (b.content ?? []).some((item) => itemTitle(item) || listsIn(item, '').length > 0)
+    return nonEmptyNode(b)
+  })
+  // Remove single empty placeholder taskList on target before appending draft items.
+  if (blocks.length >= 1 && blocks[0]?.type === 'taskList' && blocks[0].content?.length === 1 && !itemTitle(blocks[0].content[0]!)) {
+    blocks.splice(0, 1)
+  }
+  for (const b of draftBlocks) {
+    const last = blocks.at(-1)
+    if (last && b.type === 'taskList' && last.type === 'taskList') last.content = [...(last.content ?? []), ...(b.content ?? [])]
+    else blocks.push(JSON.parse(JSON.stringify(b)) as PlanNode)
+  }
+  if (!blocks.length) blocks.push(...EMPTY_PLAN.content!)
+  const done = [...(draft.attrs?.done ?? []), ...(out.attrs?.done ?? [])]
+  if (done.length) out.attrs = { ...out.attrs, done }
+  return out
 }

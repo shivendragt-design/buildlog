@@ -11,25 +11,47 @@ export function lastDays(n: number, now = Date.now()): number[] {
   })
 }
 
+/** All 24 hourly bucket starts (00:00–23:00) for a single calendar day. */
+export function lastHours(dayStart: number): number[] {
+  return Array.from({ length: 24 }, (_, hour) => {
+    const d = new Date(dayStart)
+    d.setHours(hour, 0, 0, 0)
+    return d.getTime()
+  })
+}
+
 export interface DayUse {
   ts: number
   requests: number
   tokens: TokenUse
 }
 
-/** A request counts on the day it was sent. */
-export function perDay(rows: UsageRow[], days: number[]): DayUse[] {
-  const list = days.map((ts): DayUse => ({ ts, requests: 0, tokens: NO_TOKENS }))
+/** A request counts in the latest bucket at or before its timestamp. */
+export function perBucket(rows: UsageRow[], starts: number[], end?: number): DayUse[] {
+  const list = starts.map((ts): DayUse => ({ ts, requests: 0, tokens: NO_TOKENS }))
   for (const row of rows) {
-    const day = list.findLast((d) => d.ts <= row.ts)
-    if (!day) continue
-    day.requests++
-    day.tokens = addTokens(day.tokens, row.tokens)
+    if (end !== undefined && row.ts >= end) continue
+    const bucket = list.findLast((d) => d.ts <= row.ts)
+    if (!bucket) continue
+    bucket.requests++
+    bucket.tokens = addTokens(bucket.tokens, row.tokens)
   }
   return list
 }
 
-export function providerDays(rows: UsageRow[], days: number[], provider: (id: string) => string) {
+/** A request counts on the day it was sent. */
+export const perDay = (rows: UsageRow[], days: number[]): DayUse[] => perBucket(rows, days)
+
+/** A request counts in the hour (00:00–23:00) it was sent. */
+export function perHour(rows: UsageRow[], hours: number[]): DayUse[] {
+  if (!hours.length) return []
+  const next = new Date(hours[0]!)
+  next.setDate(next.getDate() + 1)
+  next.setHours(0, 0, 0, 0)
+  return perBucket(rows, hours, next.getTime())
+}
+
+export function providerBuckets(rows: UsageRow[], starts: number[], provider: (id: string) => string, hourly = false) {
   const groups = new Map<string, UsageRow[]>(AGENTS.map((id) => [id, []]))
   for (const row of rows) {
     const raw = provider(row.sessionId)
@@ -37,11 +59,19 @@ export function providerDays(rows: UsageRow[], days: number[], provider: (id: st
     if (!groups.has(id)) groups.set(id, [])
     groups.get(id)!.push(row)
   }
-  return [...groups].map(([id, data]) => ({
+  const bucket = hourly ? perHour : perDay
+  return [...groups].filter(([, data]) => data.length > 0).map(([id, data]) => ({
+    id,
     name: AGENT_NAMES[id as keyof typeof AGENT_NAMES] ?? id,
-    values: perDay(data, days).map((d) => usedTokens(d.tokens)),
+    values: bucket(data, starts).map((d) => usedTokens(d.tokens)),
   }))
 }
+
+export const providerDays = (rows: UsageRow[], days: number[], provider: (id: string) => string) =>
+  providerBuckets(rows, days, provider, false)
+
+export const providerHours = (rows: UsageRow[], hours: number[], provider: (id: string) => string) =>
+  providerBuckets(rows, hours, provider, true)
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 
@@ -51,17 +81,39 @@ export function estimatedCost(tokens: TokenUse): string {
   return tokens.pricedTokens < usedTokens(tokens) ? amount + '*' : amount
 }
 
-/** Use thread activity even when the last reply has no token measurements. */
-export function perSession(rows: UsageRow[], updatedAt?: (id: string) => number, sort = 'recent'): { sessionId: string; requests: number; tokens: TokenUse }[] {
-  const map = new Map<string, { sessionId: string; requests: number; tokens: TokenUse }>()
+/** Readable model label for compact tables, e.g. claude-opus-5-5 -> Opus 5.5, gpt-6.3-astra -> GPT-6.3-Astra. */
+export function formatModelName(model: string): string {
+  const clean = model.replace(/\[.*?\]$/, '').replace(/-\d{8}$/, '').trim()
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-[a-z0-9]+)?$/i.exec(clean)
+  if (claude) {
+    const family = `${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)}`
+    return claude[3] ? `${family} ${claude[2]}.${claude[3]}` : `${family} ${claude[2]}`
+  }
+  const gemini = /^gemini-(\d+(?:\.\d+)?)-([a-z-]+)$/i.exec(clean)
+  if (gemini) return `Gemini ${gemini[1]} ${gemini[2]!.split('-').map((w) => w[0]!.toUpperCase() + w.slice(1)).join(' ')}`
+  if (/^gpt-/i.test(clean)) return clean.replace(/^gpt-/i, 'GPT-').replace(/-([a-z])/g, (_, c: string) => '-' + c.toUpperCase())
+  return clean
+}
+
+/** The session that used the most comes first. */
+export function perSession(rows: UsageRow[], updatedAt?: (id: string) => number, sort = 'recent'): { sessionId: string; requests: number; tokens: TokenUse; models: string[] }[] {
+  const map = new Map<string, { sessionId: string; requests: number; tokens: TokenUse; weights: Map<string, number> }>()
   const latest = new Map<string, number>()
-  for (const { sessionId, tokens, ts } of rows) {
+  for (const { sessionId, tokens, ts, models } of rows) {
     if (!updatedAt) latest.set(sessionId, Math.max(latest.get(sessionId) ?? 0, ts))
     const known = map.get(sessionId)
-    map.set(sessionId, { sessionId, requests: (known?.requests ?? 0) + 1, tokens: known ? addTokens(known.tokens, tokens) : tokens })
+    const weights = known?.weights ?? new Map<string, number>()
+    const used = usedTokens(tokens)
+    for (const m of models ?? []) weights.set(m, (weights.get(m) ?? 0) + Math.max(1, used))
+    map.set(sessionId, { sessionId, requests: (known?.requests ?? 0) + 1, tokens: known ? addTokens(known.tokens, tokens) : tokens, weights })
   }
   const activity = updatedAt ?? ((id: string) => latest.get(id)!)
-  return [...map.values()].sort((a, b) =>
+  return [...map.values()].map(({ sessionId, requests, tokens, weights }) => ({
+    sessionId,
+    requests,
+    tokens,
+    models: [...weights.entries()].sort((a, b) => b[1] - a[1]).map(([m]) => m),
+  })).sort((a, b) =>
     (sort === 'cost' ? (b.tokens.costUsd ?? -1) - (a.tokens.costUsd ?? -1) : 0) ||
     activity(b.sessionId) - activity(a.sessionId)
   )

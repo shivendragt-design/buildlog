@@ -180,6 +180,7 @@ export class ChatManager {
       .then((started) => {
         run = started
         chat.run = started
+        if (started.reasoning || chat.agent === 'antigravity') this.emit({ type: 'chat', chat: this.meta(chat) })
         return started
       })
       .finally(() => (chat.starting = null))
@@ -305,7 +306,7 @@ export class ChatManager {
   }
 
   private meta(chat: Chat): Omit<ChatSnapshot, 'turns'> {
-    return { sessionId: chat.sessionId, projectId: chat.projectId, agent: chat.agent, forkOf: chat.forkOf, options: chat.options, context: chat.context }
+    return { sessionId: chat.sessionId, projectId: chat.projectId, agent: chat.agent, forkOf: chat.forkOf, options: chat.options, context: chat.context, reasoning: chat.run?.reasoning }
   }
 
   private snapshot(chat: Chat): ChatSnapshot {

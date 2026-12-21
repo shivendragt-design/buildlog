@@ -10,13 +10,13 @@ function describe(target: DeleteTarget): string {
   const lost = sessions.filter((s) => s.syncState === 'archived').length
   const all = lost === sessions.length
   const what = 'project' in target
-    ? `Its ${count(sessions.length, 'session')}, plan and stories will be removed from Buildlog.`
+    ? `All ${count(sessions.length, 'session')} (including any hidden sessions), the plan and stories will be removed from Buildlog.`
     : `“${target.session.title}” will be removed from Buildlog, with its documentation and answers.`
-  const safe = `Your project files${all ? '' : ' and Claude Code’s own history'} are not touched.`
+  const safe = `Your project files${all ? '' : ' and the original history'} are not touched.`
   const back = all
-    ? `Claude Code no longer has ${sessions.length === 1 ? 'this session' : 'these sessions'}, so this cannot be undone.`
+    ? `The source app no longer has ${sessions.length === 1 ? 'this session' : 'these sessions'}, so this cannot be undone.`
     : lost
-      ? `Settings can bring the timelines back, except for ${lost} that Claude Code no longer has.`
+      ? `Settings can bring the timelines back, except for ${lost} that the source app no longer has.`
       : `Settings can bring the ${sessions.length === 1 ? 'timeline' : 'timelines'} back.`
   const live = sessions.some((s) => s.syncState === 'live') ? 'What you still do in a running session will not show up either.' : ''
   return [what, safe, back, live].filter(Boolean).join(' ')

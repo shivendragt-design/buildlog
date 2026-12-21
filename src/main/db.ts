@@ -1,12 +1,12 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { basename } from 'node:path'
 import type {
-  Activity, DataInfo, EntryDetail, EntrySummary, Evidence, FileChange, FileChangeKind, ProjectSummary, Question, SessionApp, SearchField, SearchHit, SessionDoc, SessionMatch, SessionSummary, Settings, StoryAnalysis, StoryCheck, StoryDocKind, StoryRef, SyncState,
+  Activity, DataInfo, EntryDetail, EntrySummary, Evidence, FileChange, FileChangeKind, ProjectPlan, ProjectSummary, PullRequestNews, Question, SessionApp, SearchField, SearchHit, SessionDoc, SessionMatch, SessionSummary, Settings, StoryAnalysis, StoryCheck, StoryDocKind, StoryRef, SyncState,
 } from '@shared/types'
 import { knownTheme } from '@shared/types'
 import { DEFAULT_CHAT, DEFAULT_MODELS } from '@shared/chat'
 import { FIELD_RANK, searchTerms } from '@shared/search'
-import type { PlanDoc } from '@shared/plan'
+import { EMPTY_PLAN, mergePlanDocs, type PlanDoc } from '@shared/plan'
 import { usedTokens, windowFor, type PlanLimits, type ProviderLimits, type TokenUse, type UsageRow } from '@shared/usage'
 import { labelOf } from './whats-new'
 import type { FinalEntry } from './transcript/finalize'
@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS story_docs (story TEXT NOT NULL, kind TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS story_revisions (id INTEGER PRIMARY KEY, story TEXT NOT NULL, kind TEXT NOT NULL, markdown TEXT NOT NULL, written TEXT NOT NULL, edited_at INTEGER);
 CREATE TABLE IF NOT EXISTS story_cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, used_at INTEGER);
 CREATE TABLE IF NOT EXISTS plans (project TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS project_prs (project TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL, data TEXT NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS places (list TEXT NOT NULL, id TEXT NOT NULL, place INTEGER NOT NULL, PRIMARY KEY (list, id));
 CREATE TABLE IF NOT EXISTS names (kind TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (kind, id));
 CREATE TABLE IF NOT EXISTS deleted (session TEXT PRIMARY KEY, at INTEGER NOT NULL);
@@ -125,6 +126,7 @@ export class Store {
     const tokenColumns = (this.db.prepare('PRAGMA table_info(tokens)').all() as Row[]).map((c) => c.name)
     if (!tokenColumns.includes('cost_usd')) this.db.exec('ALTER TABLE tokens ADD COLUMN cost_usd REAL')
     if (!tokenColumns.includes('priced_tokens')) this.db.exec('ALTER TABLE tokens ADD COLUMN priced_tokens INTEGER')
+    if (!tokenColumns.includes('model')) this.db.exec('ALTER TABLE tokens ADD COLUMN model TEXT')
     // Changed in version 37: Claude's reply got its own column. The old index is rebuilt from what is already here.
     const columns = this.db.prepare('PRAGMA table_info(search)').all() as Row[]
     if (columns.length && !columns.some((c) => c.name === 'reply')) this.db.exec('DROP TABLE search')
@@ -225,23 +227,24 @@ export class Store {
     this.sql("DELETE FROM files WHERE session = ? AND entry = ? AND agent = ''").run(session, e.id)
     this.sql("DELETE FROM activities WHERE session = ? AND entry = ? AND agent = ''").run(session, e.id)
     this.saveWork(session, e.id, e.files, e.activities, '')
-    this.saveTokens(session, e.id, '', e.tokens)
+    this.saveTokens(session, e.id, '', e.tokens, e.models)
     this.indexEntry(session, e.id)
   }
 
   /** Work done by a subagent, shown under the request that started it. */
-  saveAgentWork(session: string, entry: string, agent: string, files: FileChange[], activities: Activity[], tokens: TokenUse): void {
+  saveAgentWork(session: string, entry: string, agent: string, files: FileChange[], activities: Activity[], tokens: TokenUse, models?: string[]): void {
     this.sql('DELETE FROM files WHERE session = ? AND agent = ?').run(session, agent)
     this.sql('DELETE FROM activities WHERE session = ? AND agent = ?').run(session, agent)
     this.saveWork(session, entry, files, activities, agent)
-    this.saveTokens(session, entry, agent, tokens)
+    this.saveTokens(session, entry, agent, tokens, models)
     this.indexEntry(session, entry)
   }
 
-  private saveTokens(session: string, entry: string, agent: string, t: TokenUse): void {
+  private saveTokens(session: string, entry: string, agent: string, t: TokenUse, models?: string[]): void {
     if (agent) this.sql('DELETE FROM tokens WHERE session = ? AND agent = ?').run(session, agent)
     else this.sql("DELETE FROM tokens WHERE session = ? AND entry = ? AND agent = ''").run(session, entry)
-    if (t.read || t.written || t.reused) this.sql('INSERT INTO tokens (session, entry, agent, read, written, reused, cost_usd, priced_tokens) VALUES (?,?,?,?,?,?,?,?)').run(session, entry, agent, t.read, t.written, t.reused, t.costUsd ?? null, t.pricedTokens ?? null)
+    const clean = [...new Set((models ?? []).filter((m) => m && m !== '<synthetic>' && m !== 'default'))]
+    if (t.read || t.written || t.reused) this.sql('INSERT INTO tokens (session, entry, agent, read, written, reused, cost_usd, priced_tokens, model) VALUES (?,?,?,?,?,?,?,?,?)').run(session, entry, agent, t.read, t.written, t.reused, t.costUsd ?? null, t.pricedTokens ?? null, clean.length ? JSON.stringify(clean) : null)
   }
 
   private saveWork(session: string, entry: string, files: FileChange[], activities: Activity[], agent: string): void {
@@ -422,6 +425,7 @@ export class Store {
       for (const table of ['story_docs', 'story_revisions']) this.db.prepare(`DELETE FROM ${table} WHERE story IN (SELECT id FROM stories WHERE project = ?)`).run(project)
       this.sql('DELETE FROM stories WHERE project = ?').run(project)
       this.sql('DELETE FROM plans WHERE project = ?').run(project)
+      this.sql('DELETE FROM project_prs WHERE project = ?').run(project)
       this.sql('DELETE FROM places WHERE list = ? OR (list = ? AND id = ?)').run(project, PROJECTS, project)
       this.sql("DELETE FROM names WHERE kind = 'project' AND id = ?").run(project)
     })
@@ -486,20 +490,44 @@ export class Store {
    * under the same ids. Those belong to the original, whose session is the older one.
    */
   usage(): UsageRow[] {
-    const rows = this.sql(`SELECT e.session, e.id, e.ts, SUM(t.read) read, SUM(t.written) written, SUM(t.reused) reused, SUM(t.cost_usd) cost, SUM(t.priced_tokens) priced
-      FROM tokens t JOIN entries e ON e.session = t.session AND e.id = t.entry JOIN sessions s ON s.id = e.session
+    const rows = this.sql(`SELECT e.session, e.id, e.ts, SUM(t.read) read, SUM(t.written) written, SUM(t.reused) reused, SUM(t.cost_usd) cost, SUM(t.priced_tokens) priced,
+        GROUP_CONCAT(NULLIF(t.model, ''), char(10)) models, MAX(c.model) context_model, MAX(s.state) session_state
+      FROM tokens t JOIN entries e ON e.session = t.session AND e.id = t.entry JOIN sessions s ON s.id = e.session LEFT JOIN contexts c ON c.session = s.id
       GROUP BY e.session, e.id ORDER BY s.started_at, s.fork_of IS NOT NULL, e.seq`).all() as Row[]
     const seen = new Map<string, UsageRow>()
+    const decodeModels = (raw: unknown, contextModel: unknown, state: unknown): string[] => {
+      const list: string[] = []
+      const add = (m: unknown) => {
+        if (typeof m !== 'string') return
+        const s = m.trim()
+        if (s && s !== '<synthetic>' && s !== 'default' && !list.includes(s)) list.push(s)
+      }
+      if (typeof raw === 'string' && raw) {
+        for (const line of raw.split('\n')) {
+          if (line.startsWith('[')) { try { for (const m of JSON.parse(line)) add(m) } catch {} }
+          else add(line)
+        }
+      }
+      if (!list.length) add(contextModel)
+      if (!list.length && typeof state === 'string' && state.startsWith('{')) {
+        try { add(JSON.parse(state).model) } catch {}
+      }
+      return list
+    }
     for (const r of rows) {
       const tokens: TokenUse = { read: r.read, written: r.written, reused: r.reused }
       if (r.priced) {
         tokens.costUsd = r.cost
         tokens.pricedTokens = r.priced
       }
+      const models = decodeModels(r.models, r.context_model, r.session_state)
       const first = seen.get(r.id)
-      if (!first) seen.set(r.id, { sessionId: r.session, ts: r.ts, tokens })
+      if (!first) seen.set(r.id, { sessionId: r.session, ts: r.ts, tokens, ...(models.length && { models }) })
       // Copied while Claude was still replying: the copy may hold more of it.
-      else if (usedTokens(tokens) > usedTokens(first.tokens)) first.tokens = tokens
+      else if (usedTokens(tokens) > usedTokens(first.tokens)) {
+        first.tokens = tokens
+        if (models.length) first.models = models
+      }
     }
     return [...seen.values()]
   }
@@ -592,8 +620,78 @@ export class Store {
     return r ? JSON.parse(r.data) : null
   }
 
-  savePlan(project: string, doc: PlanDoc): void {
-    this.sql('INSERT OR REPLACE INTO plans (project, data, updated_at) VALUES (?,?,?)').run(project, JSON.stringify(doc), Date.now())
+  savePlan(project: string, doc: PlanDoc, expected?: PlanDoc | null): number {
+    if (expected !== undefined && JSON.stringify(this.plan(project)) !== JSON.stringify(expected)) {
+      throw new Error('This plan changed. Check the latest tasks and try again.')
+    }
+    const updatedAt = Date.now()
+    this.sql('INSERT OR REPLACE INTO plans (project, data, updated_at) VALUES (?,?,?)').run(project, JSON.stringify(doc), updatedAt)
+    return updatedAt
+  }
+
+  plans(): ProjectPlan[] {
+    const rows = this.sql('SELECT project, data, updated_at FROM plans ORDER BY updated_at DESC').all() as Row[]
+    const names = this.customNames()
+    const nameFor = this.nameFor(names)
+    const order = this.places().get(PROJECTS)
+    return rows.map((r): ProjectPlan => {
+      const mapped = !String(r.project).startsWith('draft:')
+      return {
+        projectId: r.project,
+        projectName: mapped ? nameFor(r.project) : (names.projects.get(r.project) ?? 'Untitled project'),
+        projectPath: mapped ? r.project : null,
+        mapped,
+        doc: JSON.parse(r.data) as PlanDoc,
+        updatedAt: r.updated_at,
+      }
+    }).sort((a, b) => (order?.get(a.projectId) ?? -1) - (order?.get(b.projectId) ?? -1) || b.updatedAt - a.updatedAt)
+  }
+
+  createDraftPlan(id: string, name: string, doc: PlanDoc = EMPTY_PLAN): ProjectPlan {
+    const updatedAt = Date.now()
+    const clean = name.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Untitled project'
+    this.transaction(() => {
+      this.sql('INSERT OR REPLACE INTO names (kind, id, name) VALUES (?, ?, ?)').run('project', id, clean)
+      this.sql('INSERT OR REPLACE INTO plans (project, data, updated_at) VALUES (?, ?, ?)').run(id, JSON.stringify(doc), updatedAt)
+    })
+    return { projectId: id, projectName: clean, projectPath: null, mapped: false, doc, updatedAt }
+  }
+
+  private removeDraft(id: string): void {
+    this.sql('DELETE FROM plans WHERE project = ?').run(id)
+    this.sql("DELETE FROM names WHERE kind = 'project' AND id = ?").run(id)
+    this.sql('DELETE FROM places WHERE list = ? AND id = ?').run(PROJECTS, id)
+  }
+
+  deleteDraftPlan(id: string): void {
+    this.transaction(() => this.removeDraft(id))
+  }
+
+  mapPlanProject(draftId: string, folderPath: string): ProjectPlan {
+    if (!draftId.startsWith('draft:')) throw new Error('Only draft plans can be mapped to a folder.')
+    if (draftId === folderPath) throw new Error('Choose a different target folder.')
+    return this.transaction(() => {
+      const draft = this.plan(draftId)
+      if (!draft) throw new Error('That draft plan was not found.')
+      const existing = this.plan(folderPath)
+      const merged = mergePlanDocs(existing, draft)
+      const updatedAt = this.savePlan(folderPath, merged)
+      const draftName = (this.sql("SELECT name FROM names WHERE kind = 'project' AND id = ?").get(draftId) as Row | undefined)?.name as string | undefined
+      const existingName = (this.sql("SELECT name FROM names WHERE kind = 'project' AND id = ?").get(folderPath) as Row | undefined)?.name as string | undefined
+      if (!existingName && draftName && draftName !== projectName(folderPath)) {
+        this.sql('INSERT OR REPLACE INTO names (kind, id, name) VALUES (?, ?, ?)').run('project', folderPath, draftName)
+      }
+      this.removeDraft(draftId)
+      const names = this.customNames()
+      return {
+        projectId: folderPath,
+        projectName: this.nameFor(names)(folderPath),
+        projectPath: folderPath,
+        mapped: true,
+        doc: merged,
+        updatedAt,
+      }
+    })
   }
 
   /* ------------------------------------------------------ project stories */
@@ -657,6 +755,33 @@ export class Store {
     return row?.value ?? null
   }
 
+  projectPrs(project: string): { fetchedAt: number | null; prs: PullRequestNews[]; error: string | null } | null {
+    const row = this.sql('SELECT fetched_at, data, error FROM project_prs WHERE project = ?').get(project) as Row | undefined
+    if (!row) return null
+    try {
+      const ts = Number(row.fetched_at)
+      return { fetchedAt: ts > 0 ? ts : null, prs: JSON.parse(row.data as string) as PullRequestNews[], error: (row.error as string | null) ?? null }
+    } catch {
+      return null
+    }
+  }
+
+  saveProjectPrs(project: string, prs: PullRequestNews[], error: string | null): number | null {
+    const prev = this.projectPrs(project)
+    const fetchedAt = error === null ? Date.now() : (prev?.fetchedAt ?? null)
+    this.sql('INSERT OR REPLACE INTO project_prs (project, fetched_at, data, error) VALUES (?, ?, ?, ?)').run(project, fetchedAt ?? 0, JSON.stringify(prs), error)
+    return fetchedAt
+  }
+
+  /** Sessions touching commit/PR strings in command outputs (used to link git history back to Buildlog requests). */
+  sessionCommandHistory(sessionIds: string[]): { session: string; entry: string; ts: number; command: string; output: string }[] {
+    if (!sessionIds.length) return []
+    const qs = sessionIds.map(() => '?').join(',')
+    return this.db
+      .prepare(`SELECT session, entry, ts, COALESCE(title, description, '') command, COALESCE(output, result, '') output FROM activities WHERE session IN (${qs}) AND (COALESCE(title, description, '') LIKE '%git %' OR COALESCE(output, result, '') LIKE '%pull/%' OR COALESCE(title, description, '') LIKE '%gh pr%')`)
+      .all(...sessionIds) as unknown as { session: string; entry: string; ts: number; command: string; output: string }[]
+  }
+
   remember(key: string, value: string): void {
     this.sql('INSERT OR REPLACE INTO story_cache (key, value, used_at) VALUES (?,?,?)').run(key, value, Date.now())
     this.sql('DELETE FROM story_cache WHERE used_at < ?').run(Date.now() - 180 * 86_400_000)
@@ -699,7 +824,12 @@ export class Store {
 
   settings(): Settings {
     const saved = Object.fromEntries((this.sql("SELECT key, value FROM settings WHERE key NOT LIKE 'claude:%'").all() as Row[]).map((r) => [r.key, JSON.parse(r.value)]))
-    return { theme: 'system', summary: true, autoSync: true, extraRoots: [], chat: DEFAULT_CHAT, chatModels: DEFAULT_MODELS, ...saved, ...(saved.theme && { theme: knownTheme(saved.theme) }) }
+    return {
+      theme: 'system', startPage: 'plans', summary: true, autoSync: true, extraRoots: [], chat: DEFAULT_CHAT, chatModels: DEFAULT_MODELS,
+      ...saved,
+      ...(saved.theme && { theme: knownTheme(saved.theme) }),
+      ...(saved.startPage !== 'plans' && saved.startPage !== 'sessions' && { startPage: 'plans' }),
+    }
   }
 
   saveSettings(patch: Partial<Settings>): Settings {

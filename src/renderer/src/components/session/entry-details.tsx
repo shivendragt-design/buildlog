@@ -8,7 +8,7 @@ import { Markdown } from '@/components/markdown'
 import { DiffView } from '@/components/session/diff-view'
 import { useKept } from '@/hooks/use-kept'
 import { useEntryDetail } from '@/hooks/use-data'
-import { count, duration, groupFiles, groupRoutine, middleTruncate, shortCommand, splitPath, type FileGroup } from '@/lib/format'
+import { count, duration, groupFiles, groupRoutine, middleTruncate, shortCommand, splitPath, whole, type FileGroup } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { Activity, Decision, EntrySummary, Evidence, FileChangeKind, PointKind } from '@shared/types'
 
@@ -143,8 +143,8 @@ export function Counts({ additions, deletions }: { additions: number | null; del
   if (additions === null || (!additions && !deletions)) return null
   return (
     <span className="inline-flex shrink-0 gap-1.5 font-mono text-xs tabular-nums">
-      {!!additions && <span className="text-added">+{additions.toLocaleString()}</span>}
-      {!!deletions && <span className="text-removed">−{deletions.toLocaleString()}</span>}
+      {!!additions && <span className="text-added">+{whole(additions)}</span>}
+      {!!deletions && <span className="text-removed">−{whole(deletions)}</span>}
     </span>
   )
 }

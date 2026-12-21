@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Message } from '@/components/home'
 import { errorText } from '@/hooks/use-ai-job'
-import { count, date, range } from '@/lib/format'
+import { count, date, range, whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { ProjectSummary, StoryCandidate, StoryEstimate, StoryOptions, StorySetup } from '@shared/types'
 
@@ -131,7 +131,7 @@ export function StorySetupView({ project, onCancel, onGenerate }: StorySetupProp
 function Cost({ estimate: e }: { estimate: StoryEstimate }) {
   return (
     <>
-      {count(e.requests, 'request')}{e.reused > 0 && e.parts === 0 ? ', already read' : ''}. About {Math.max(1, Math.round(e.approxTokens / 1000)).toLocaleString()},000 tokens go to Anthropic through your own Claude Code account, in {count(e.runs, 'run')}.{' '}
+      {count(e.requests, 'request')}{e.reused > 0 && e.parts === 0 ? ', already read' : ''}. About {whole(Math.max(1, Math.round(e.approxTokens / 1000)))},000 tokens go to Anthropic through your own Claude Code account, in {count(e.runs, 'run')}.{' '}
       {e.redactions > 0 ? `${count(e.redactions, 'secret')} ${e.redactions === 1 ? 'was' : 'were'} removed.` : 'Keys and passwords Buildlog recognises are removed first.'}
     </>
   )

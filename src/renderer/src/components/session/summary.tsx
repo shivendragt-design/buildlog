@@ -3,7 +3,7 @@ import { ChartNoAxesColumnIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { LABEL_META } from '@/lib/change-types'
-import { count, range, time } from '@/lib/format'
+import { count, range, time, whole } from '@/lib/format'
 import { roughTime, sessionFacts, type SessionFacts } from '@/lib/session-facts'
 import { cn } from '@/lib/utils'
 import type { EntrySummary, Label } from '@shared/types'
@@ -46,12 +46,12 @@ const errorText = (n: number) => (n ? count(n, 'unresolved error') : 'No unresol
 
 function Tiles({ facts, files, onTrouble }: LookProps) {
   const last = day(facts.to)
-  const errors = <Big><span className={facts.errors ? 'text-destructive' : undefined}>{facts.errors.toLocaleString()}</span> {facts.errors === 1 ? 'error' : 'errors'}</Big>
+  const errors = <Big><span className={facts.errors ? 'text-destructive' : undefined}>{whole(facts.errors)}</span> {facts.errors === 1 ? 'error' : 'errors'}</Big>
   return (
     <div className="grid h-38 grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-2 text-background tabular-nums @lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1.2fr)_minmax(0,1.5fr)] @3xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.6fr)]">
       <Tile className="flex-col justify-between bg-tone-build">
         <span className="truncate text-base">{range(facts.from, facts.to)}</span>
-        <span className="text-[4.25rem] leading-none tracking-tighter">{facts.requests.toLocaleString()}</span>
+        <span className="text-[4.25rem] leading-none tracking-tighter">{whole(facts.requests)}</span>
         <span className="truncate text-base">{facts.requests === 1 ? 'request' : 'requests'}{facts.days > 1 && ` in ${facts.days} days`}</span>
       </Tile>
       <Stack className="hidden @3xl:flex">
@@ -59,7 +59,7 @@ function Tiles({ facts, files, onTrouble }: LookProps) {
         <Tile className="bg-foreground"><Big>{count(files, 'file')}</Big></Tile>
       </Stack>
       <Stack className="hidden @lg:flex">
-        <Tile className="bg-button"><Big size={2.5}>{facts.lines.toLocaleString()}</Big></Tile>
+        <Tile className="bg-button"><Big size={2.5}>{whole(facts.lines)}</Big></Tile>
         <Tile dark><Big>{facts.lines === 1 ? 'line written' : 'lines written'}</Big></Tile>
       </Stack>
       <Stack>
@@ -68,7 +68,7 @@ function Tiles({ facts, files, onTrouble }: LookProps) {
           <Dial at={facts.to} />
         </Tile>
         <div className="flex min-h-0 flex-1 gap-2">
-          <Tile className="hidden rounded-full bg-tone-look px-3 @lg:flex" title="Time Claude spent on your requests"><Big>{roughTime(facts.worked)}</Big></Tile>
+          <Tile className="hidden rounded-full bg-tone-look px-3 @lg:flex" title="Time spent on your requests"><Big>{roughTime(facts.worked)}</Big></Tile>
           {facts.errors ? (
             <button type="button" onClick={onTrouble} title="Show the request" aria-label={`${errorText(facts.errors)}. Show the request.`} className={cn(TILE, DARK, 'px-3 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]')}>{errors}</button>
           ) : (
@@ -137,7 +137,7 @@ function Matcha({ facts, files, onTrouble }: LookProps) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-3 tabular-nums">
       <p className="leading-none whitespace-nowrap">
-        <span className="text-5xl font-extrabold tracking-tighter @2xl:text-[3.5rem]/none">{facts.requests.toLocaleString()}</span>
+        <span className="text-5xl font-extrabold tracking-tighter @2xl:text-[3.5rem]/none">{whole(facts.requests)}</span>
         <span className="ml-2 text-lg text-muted-foreground">{facts.requests === 1 ? 'request' : 'requests'}</span>
       </p>
       <Popover open={open} onOpenChange={setOpen}>
@@ -149,7 +149,7 @@ function Matcha({ facts, files, onTrouble }: LookProps) {
         <PopoverContent align="end" sideOffset={6} className="details-pop w-[22rem] gap-0 rounded-xl p-3.5 tabular-nums">
           <div className="flex items-center justify-between gap-3">
             <p className="truncate text-xs text-muted-foreground">
-              <b className="font-semibold text-foreground">{facts.lines.toLocaleString()}</b> {facts.lines === 1 ? 'line' : 'lines'} written in <b className="font-semibold text-foreground">{files.toLocaleString()}</b> {files === 1 ? 'file' : 'files'}
+              <b className="font-semibold text-foreground">{whole(facts.lines)}</b> {facts.lines === 1 ? 'line' : 'lines'} written in <b className="font-semibold text-foreground">{whole(files)}</b> {files === 1 ? 'file' : 'files'}
             </p>
             {facts.errors ? (
               <button type="button" onClick={() => { setOpen(false); onTrouble() }} title="Show the request" aria-label={`${errorText(facts.errors)}. Show the request.`} className={cn(pill, 'bg-removed-soft text-removed outline-none hover:bg-[color-mix(in_oklab,var(--removed-soft),var(--removed)_12%)] focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]')}>{errorText(facts.errors)}</button>
@@ -164,7 +164,7 @@ function Matcha({ facts, files, onTrouble }: LookProps) {
             {facts.mix.map(({ label, count }, i) => (
               <li key={label} data-mix className="details-item flex items-center gap-1.5 whitespace-nowrap" style={{ '--i': i } as CSSProperties}>
                 <span aria-hidden className={cn('size-1.5 rounded-full', LABEL_META[label].bar)} />
-                <span><b className="text-sm font-bold tracking-tight text-foreground">{count.toLocaleString()}</b> {WORDS[label][count === 1 ? 0 : 1]}</span>
+                <span><b className="text-sm font-bold tracking-tight text-foreground">{whole(count)}</b> {WORDS[label][count === 1 ? 0 : 1]}</span>
               </li>
             ))}
           </ul>

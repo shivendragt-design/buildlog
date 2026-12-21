@@ -42,7 +42,7 @@ export function SearchPalette({ open, projects, onOpenChange, onOpen }: SearchPa
   }
 
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange} title="Search" description="Search session names, your requests, Claude's replies, files and commands." className="top-[12vh] w-[min(46rem,calc(100vw-2rem))] max-w-none sm:max-w-none">
+    <CommandDialog open={open} onOpenChange={onOpenChange} title="Search" description="Search session names, your requests, assistant replies, files and commands." className="top-[12vh] w-[min(46rem,calc(100vw-2rem))] max-w-none sm:max-w-none">
       <Command shouldFilter={false} loop>
         <CommandInput value={query} onValueChange={setQuery} placeholder="Search sessions, requests and replies" />
         <CommandList className="max-h-[62vh]">

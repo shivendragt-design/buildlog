@@ -113,7 +113,7 @@ export const Entry = memo(function Entry({ entry, source, open, focused, arrived
               {entry.status === 'interrupted' && <span className="text-tone-fix">Stopped early</span>}
               {entry.status === 'failed' && <span className="text-destructive">Failed</span>}
               {entry.rewound && <span className="text-tone-fix">Rewound later</span>}
-              {entry.queued && <span>Sent while Claude was working</span>}
+              {entry.queued && <span>Sent while the assistant was working</span>}
               {entry.imageCount > 0 && <span className="inline-flex items-center gap-1"><ImageIcon className="size-3" />{count(entry.imageCount, 'image')}</span>}
               {!open && entry.files.slice(0, 3).map((f) => (
                 <span key={f.displayPath} title={f.displayPath} className="inline-flex max-w-56 items-baseline gap-1 text-muted-foreground"><KindMark kind={f.kind} /><span className="truncate font-mono">{middleTruncate(splitPath(f.displayPath).base, 28)}</span></span>

@@ -64,8 +64,14 @@ const api: BuildlogApi = {
   projectTimeline: call('project-timeline'),
   searchProject: call('search-project'),
   getWhatsNew: call('whats-new'),
+  syncWhatsNew: call('sync-whats-new'),
   getPlan: call('plan'),
+  getPlans: call('plans'),
   savePlan: call('save-plan'),
+  createDraftPlan: call('create-draft-plan'),
+  renamePlanProject: call('rename-plan-project'),
+  deleteDraftPlan: call('delete-draft-plan'),
+  mapPlanProject: call('map-plan-project'),
   // The window waits for what was sent before it closes, so sending is enough.
   savePlanNow: (projectId, doc) => {
     void ask('save-plan', [projectId, doc]).catch(() => {})
@@ -84,6 +90,8 @@ const api: BuildlogApi = {
   deleteStory: call('story-delete'),
   exportStory: call('story-export'),
   listChats: call('chats'),
+  providerStatus: call('provider-status'),
+  connectProvider: call('connect-provider'),
   providerModels: call('provider-models'),
   startChat: call('start-chat'),
   sendChat: call('send-chat'),
@@ -96,6 +104,7 @@ const api: BuildlogApi = {
   onPlanLimits: listen('plan-limits'),
   onProviderLimits: listen('provider-limits'),
   onChanged: listen('changed'),
+  onPlanChanged: listen('plan-changed'),
   onSyncStatus: listen('sync-status'),
   onAiEvent: listen('ai-event'),
 }

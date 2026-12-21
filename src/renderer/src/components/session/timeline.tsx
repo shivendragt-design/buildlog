@@ -12,7 +12,7 @@ import { Kept } from '@/hooks/use-kept'
 import { useOwnPlace, usePlaced, usePlacedRef, type Place } from '@/hooks/use-place'
 import { useRows } from '@/hooks/use-rows'
 import { LABEL_META } from '@/lib/change-types'
-import { count, dayKey, dayLabel } from '@/lib/format'
+import { count, dayKey, dayLabel, whole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { searchTerms } from '@shared/search'
 import { projectEntryId, LABELS, type EntrySummary, type Label, type SearchHit } from '@shared/types'
@@ -394,7 +394,7 @@ export function Timeline({ scopeId, sources, entries, jump, onRequest, summary, 
           <div className="w-full max-w-5xl has-[>[data-slot=empty]]:max-w-none px-5 pb-24 md:px-8">
             {filtering && shown.length > 0 && (
               <p className="flex items-center gap-2 pt-3 text-sm text-muted-foreground">
-                Showing {shown.length} of {count(entries.filter((e) => e.counted).length, 'request')}
+                Showing {whole(shown.length)} of {count(entries.filter((e) => e.counted).length, 'request')}
                 <Button variant="link" size="xs" className="px-0 text-link" onClick={clear}>Clear filters</Button>
               </p>
             )}

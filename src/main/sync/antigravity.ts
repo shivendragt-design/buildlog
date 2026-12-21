@@ -107,6 +107,7 @@ export interface ParsedConversation {
   helper: boolean
   /** All tokens, for a helper whose work belongs to the conversation that started it. */
   tokens: TokenUse
+  models: string[]
   /** When each helper was started, so its work goes to the right request. */
   firstTs: number | null
 }
@@ -167,6 +168,7 @@ export function parseConversation(id: string, text: string | Iterable<string>): 
   const entries: RawEntry[] = []
   let entry: RawEntry | null = null
   let total = NO_TOKENS
+  const models = new Set<string>()
   let firstTs: number | null = null
   let helper = true
   // Results follow their calls in order.
@@ -211,7 +213,11 @@ export function parseConversation(id: string, text: string | Iterable<string>): 
       total = addTokens(total, priced)
       entry.replies++
       entry.endTs = Math.max(entry.endTs, ts)
-      if (typeof record.model === 'string' && tokens.read + tokens.reused + tokens.written) meta.context = { used: tokens.read + tokens.reused + tokens.written, model: record.model, ts }
+      if (typeof record.model === 'string' && record.model) {
+        models.add(record.model)
+        entry.models = entry.models?.includes(record.model) ? entry.models : [...(entry.models ?? []), record.model]
+        if (tokens.read + tokens.reused + tokens.written) meta.context = { used: tokens.read + tokens.reused + tokens.written, model: record.model, ts }
+      }
       if (typeof record.content === 'string' && record.content.trim()) entry.texts.push({ ts, text: record.content.trim(), messageId: `${id}:${record.step_index ?? counter}` })
       const calls: Json[] = Array.isArray(record.tool_calls) ? record.tool_calls : []
       for (const call of calls) waiting.push({ call, ts, entry, n: counter++ })
@@ -266,7 +272,7 @@ export function parseConversation(id: string, text: string | Iterable<string>): 
   }
   // Still waiting for a tool to finish, or for a reply after it.
   if (entry && waiting.length) entry.finished = false
-  return { entries, meta, helper, tokens: total, firstTs }
+  return { entries, meta, helper, tokens: total, models: [...models], firstTs }
 }
 
 export function readConversation(file: Conversation): ParsedConversation {

@@ -41,7 +41,7 @@ export function ContextRing({ context, sessionId, onUsage }: { context: ContextU
           ) : <p className="text-muted-foreground">What fills it is shown after Claude replies here.</p>}
         </section>
         <Separator />
-        <PlanLimitsSection className="p-4" />
+        <PlanLimitsSection agent="claude" className="p-4" />
         <Separator />
         <div className="flex items-center justify-between gap-3 py-2 pr-2 pl-4">
           <SessionTokens sessionId={sessionId} />
